@@ -1,0 +1,29 @@
+name: vaultly
+description: "Vaultly — 本地优先的加密账号管理应用（iOS / Android）。"
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.13.7
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  # 状态管理（ADR 0002：Riverpod 3.x）
+  flutter_riverpod: ^3.3.1
+  # 哈希与 HMAC（TOTP 计算按 interfaces/0001 自实现）
+  crypto: ^3.0.7
+  # 加密原语：Argon2id KDF + AES-256-GCM（ADR 0004）
+  cryptography: ^2.9.0
+  # CSV 解析（features/0003）
+  csv: ^6.0.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
