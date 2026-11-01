@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../models/vault_models.dart';
 import '../../state/providers.dart';
+import '../../widgets/empty_state.dart';
 
 /// 标签管理：新建 / 删除（删除时条目关联随之消失）。
 class TagsPage extends ConsumerStatefulWidget {
@@ -33,7 +33,11 @@ class _TagsPageState extends ConsumerState<TagsPage> {
             child: const Icon(Icons.add),
           ),
           body: tags.isEmpty
-              ? const Center(child: Text('暂无标签'))
+              ? const EmptyState(
+                  icon: Icons.label_outline_rounded,
+                  title: '暂无标签',
+                  message: '创建标签，方便在账号列表快速筛选',
+                )
               : ListView.builder(
                   itemCount: tags.length,
                   itemBuilder: (context, i) {

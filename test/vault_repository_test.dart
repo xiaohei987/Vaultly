@@ -181,10 +181,20 @@ void main() {
   });
 
   test('流式更新：upsert 后快照可见', () async {
-    final first = await repo.stream.first;
-    expect(first.categories.map((c) => c.name), containsAll(['Apple', 'Google']));
+    // 广播流不缓冲事件，必须先订阅再触发变更。
+    final received = <VaultSnapshot>[];
+    final sub = repo.stream.listen(received.add);
     await addEntry('stream-entry');
-    final next = await repo.stream.first;
-    expect(next.entries.map((e) => e.name), contains('stream-entry'));
+    await pumpEventQueue();
+    await sub.cancel();
+    expect(received, isNotEmpty, reason: 'upsert 后应广播新快照');
+    expect(
+      received.last.entries.map((e) => e.name),
+      contains('stream-entry'),
+    );
+    expect(
+      received.last.categories.map((c) => c.name),
+      containsAll(['Apple', 'Google']),
+    );
   });
 }

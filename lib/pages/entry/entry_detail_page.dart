@@ -2,8 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../models/vault_models.dart';
-import '../../services/totp.dart';
-import '../../services/weak_password.dart';
 import '../../state/providers.dart';
 import '../../widgets/copy_helpers.dart';
 import '../../widgets/totp_badge.dart';
@@ -21,12 +19,12 @@ class EntryDetailPage extends ConsumerStatefulWidget {
 
 class _EntryDetailPageState extends ConsumerState<EntryDetailPage> {
   bool _passwordVisible = false;
-  final _detector = const WeakPasswordDetector();
 
   VaultRepository? _repo() => ref.watch(vaultSessionProvider).value?.repository;
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     final repo = _repo();
     if (repo == null) {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
@@ -46,7 +44,7 @@ class _EntryDetailPageState extends ConsumerState<EntryDetailPage> {
         .where((t) => entry.tagIds.contains(t.id))
         .map((t) => t.name)
         .toList();
-    final weak = _detector.evaluate(entry.password);
+    final weak = ref.watch(weakPasswordDetectorProvider).evaluate(entry.password);
     final reused =
         entry.password.isNotEmpty && repo.reuseCount(entry.id, entry.password) > 1;
     final history = repo.historyFor(entry.id);
@@ -107,8 +105,10 @@ class _EntryDetailPageState extends ConsumerState<EntryDetailPage> {
               ),
             ),
           if (entry.hasTotp) ...[
-            const SizedBox(height: 12),
+            const SizedBox(height: 8),
+            // TOTP 是详情页最高频操作：primaryContainer 大卡聚焦视觉。
             Card(
+              color: theme.colorScheme.primaryContainer,
               child: Padding(
                 padding: const EdgeInsets.all(16),
                 child: Column(
@@ -116,10 +116,18 @@ class _EntryDetailPageState extends ConsumerState<EntryDetailPage> {
                   children: [
                     Row(
                       children: [
-                        const Icon(Icons.timer_outlined, size: 18),
+                        Icon(
+                          Icons.timer_outlined,
+                          size: 18,
+                          color: theme.colorScheme.onPrimaryContainer,
+                        ),
                         const SizedBox(width: 6),
-                        Text('TOTP 动态验证码',
-                            style: Theme.of(context).textTheme.titleSmall),
+                        Text(
+                          'TOTP 动态验证码',
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            color: theme.colorScheme.onPrimaryContainer,
+                          ),
+                        ),
                       ],
                     ),
                     const SizedBox(height: 8),
@@ -192,7 +200,7 @@ class _EntryDetailPageState extends ConsumerState<EntryDetailPage> {
     );
     if (confirmed == true) {
       await repo.delete(entry.id);
-      if (context.mounted) {
+      if (mounted) {
         Navigator.of(context).pop();
       }
     }
@@ -267,7 +275,7 @@ class _Row extends StatelessWidget {
                 icon: const Icon(Icons.copy_all_rounded, size: 20),
                 onPressed: onCopy,
               ),
-            if (trailing != null) trailing!,
+            ?trailing,
           ],
         ),
       ),

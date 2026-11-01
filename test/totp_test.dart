@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vaultly/core/base32.dart';
@@ -28,7 +27,7 @@ void main() {
 
     test('SHA1', () {
       for (final c in cases) {
-        final code = TotpService.generateCodeFromSecret(
+        final code = TotpService.generateCodeFromCounter(
           secret: sha1Seed,
           counter: (c[0] as int) ~/ 30,
           digits: 8,
@@ -40,7 +39,7 @@ void main() {
 
     test('SHA256', () {
       for (final c in cases) {
-        final code = TotpService.generateCodeFromSecret(
+        final code = TotpService.generateCodeFromCounter(
           secret: sha256Seed,
           counter: (c[0] as int) ~/ 30,
           digits: 8,
@@ -52,7 +51,7 @@ void main() {
 
     test('SHA512', () {
       for (final c in cases) {
-        final code = TotpService.generateCodeFromSecret(
+        final code = TotpService.generateCodeFromCounter(
           secret: sha512Seed,
           counter: (c[0] as int) ~/ 30,
           digits: 8,
@@ -88,9 +87,9 @@ void main() {
       expect(Base32.encode(utf8.encode('foo')), 'MZXW6===');
       expect(Base32.encode(utf8.encode('foob')), 'MZXW6YQ=');
       expect(Base32.encode(utf8.encode('fooba')), 'MZXW6YTB');
-      expect(Base32.encode(utf8.encode('foobar')), 'MZXW6YTBOI');
+      expect(Base32.encode(utf8.encode('foobar')), 'MZXW6YTBOI======');
       expect(utf8.decode(Base32.decode('MZXW6===')), 'foo');
-      expect(utf8.decode(Base32.decode('MZXW6YTBOI')), 'foobar');
+      expect(utf8.decode(Base32.decode('MZXW6YTBOI======')), 'foobar');
     });
 
     test('容错：空格/连字符/小写/填充', () {

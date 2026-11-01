@@ -7,7 +7,7 @@ import '../models/vault_models.dart';
 /// 时间为 ISO 8601 字符串；条目通过分类名 / 标签名引用，
 /// 快照自包含分类与标签注册表，凭主密码可在任意设备恢复（features/0002）。
 class BackupSnapshot {
-  const VaultSnapshot({
+  const BackupSnapshot({
     required this.version,
     required this.exportedAt,
     required this.entries,

@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/vault_models.dart';
 import '../state/providers.dart';
+import '../widgets/empty_state.dart';
 import '../widgets/entry_tile.dart';
 
 /// 回收站：恢复 / 彻底删除（二次确认）/ 清空回收站。
@@ -42,7 +43,11 @@ class _TrashPageState extends ConsumerState<TrashPage> {
             ],
           ),
           body: entries.isEmpty
-              ? const Center(child: Text('回收站为空'))
+              ? const EmptyState(
+                  icon: Icons.delete_outline_rounded,
+                  title: '回收站为空',
+                  message: '删除的条目会在这里保留，可随时恢复',
+                )
               : ListView.builder(
                   itemCount: entries.length,
                   itemBuilder: (context, i) {

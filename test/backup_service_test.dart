@@ -1,10 +1,15 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vaultly/core/ids.dart';
+import 'package:vaultly/models/entry_filter.dart';
 import 'package:vaultly/models/vault_models.dart';
+import 'package:vaultly/models/vault_snapshot.dart';
 import 'package:vaultly/services/backup_service.dart';
 import 'package:vaultly/services/crypto/kdf.dart';
+import 'package:vaultly/services/vault_repository.dart';
+import 'package:vaultly/services/vault_store.dart';
 
 /// 加密备份导出与恢复验收（features/0002）：
 /// - 无主密码不可解密 / 抽查无明文
@@ -41,8 +46,18 @@ void main() {
       createdAt: now,
       updatedAt: now,
     );
+    // 回收站中的条目也随备份导出。
+    final trashed = AccountEntry(
+      id: uuidV4(),
+      categoryId: 'cat-Apple',
+      name: '已删除条目',
+      password: 'trashed-pw',
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: now,
+    );
     return VaultState(
-      entries: [entry],
+      entries: [entry, trashed],
       categories: categories,
       tags: [tag],
       passwordHistory: [
@@ -76,8 +91,8 @@ void main() {
     // 正确主密码恢复。
     final restored = await service.importBackup(bytes, 'master-pw-1');
     final restoredState = service.snapshotToState(restored);
-    expect(restoredState.entries, hasLength(1));
-    final e = restoredState.entries.single;
+    expect(restoredState.entries, hasLength(2), reason: '含回收站条目');
+    final e = restoredState.entries.first;
     expect(e.name, 'Gmail 主账号');
     expect(e.account, 'me@example.com');
     expect(e.password, 'P@ssw0rd-GENERATED');
@@ -89,14 +104,19 @@ void main() {
     expect(restoredState.categories.map((c) => c.name),
         containsAll(['Apple', 'Google', 'ChatGPT', '导入']));
     expect(restoredState.passwordHistory.single.password, 'old-password');
+    // 回收站条目恢复后仍在回收站。
+    final trashed = restoredState.entries.last;
+    expect(trashed.name, '已删除条目');
+    expect(trashed.deletedAt, isNotNull);
   });
 
   test('错误主密码恢复失败', () async {
+    final state = buildSampleState();
     final snapshot = BackupSnapshot.fromState(
-      entries: buildSampleState().entries,
-      categoryList: buildSampleState().categories,
-      tagList: const [],
-      history: const [],
+      entries: state.entries,
+      categoryList: state.categories,
+      tagList: state.tags,
+      history: state.passwordHistory,
     );
     final bytes = await service.exportBackup(snapshot, 'right-pw');
     expect(
@@ -149,7 +169,7 @@ void main() {
       tagList: state.tags,
       history: state.passwordHistory,
     );
-    final entry = snapshot.entries.single;
+    final entry = snapshot.entries.first;
     expect(entry.category, 'Google');
     expect(entry.tags, ['常用']);
     expect(entry.totp!.secret, 'JBSWY3DPEHPK3PXP');
@@ -160,8 +180,31 @@ void main() {
     expect(entry.createdAt.isUtc, isTrue);
   });
 
-  test('restoreAll 后仓库数据完整（覆盖当前库）', () async {
-    // 直接验证 snapshotToState → replaceAll 路径（UI 二次确认在页面层）。
+  test('restoreAll 整库覆盖后仓库数据完整（覆盖当前库）', () async {
+    // 走真实 VaultStore + VaultRepository 的 replaceAll 路径（UI 二次确认在页面层）。
+    final tmp = Directory.systemTemp.createTempSync('vaultly_backup_repo');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    final store = VaultStore(
+      file: File('${tmp.path}${Platform.pathSeparator}v.vly'),
+    );
+    final dek = Uint8List.fromList(List<int>.generate(32, (i) => i + 3));
+    await store.load(dek);
+    final repo = VaultRepository(store: store, passwordHistoryLimit: 10);
+    repo.dek = dek;
+
+    // 现有库：一条旧条目 + 密码历史，应被恢复整体替换掉。
+    final now = DateTime.now().millisecondsSinceEpoch;
+    await repo.addEntries([
+      AccountEntry(
+        id: 'old-1',
+        categoryId: 'cat-legacy',
+        name: '旧条目',
+        password: 'old-secret',
+        createdAt: now,
+        updatedAt: now,
+      ),
+    ]);
+
     final snapshot = BackupSnapshot.decode(
       '{"version":1,"exportedAt":"2026-11-01T00:00:00.000Z",'
       '"categories":["Apple","Google"],"tags":["常用"],'
@@ -169,11 +212,41 @@ void main() {
       '"account":"a@b.c","password":"pw","totp":null,"note":"","tags":["常用"],'
       '"favorite":false,"icon":"","color":"",'
       '"created_at":"2026-11-01T00:00:00Z","updated_at":"2026-11-01T00:00:00Z",'
-      '"deleted_at":null,"history":[]}]}',
+      '"deleted_at":null,"history":[{"password":"old-pw",'
+      '"changed_at":"2026-11-01T00:00:00Z"}]}]}',
     );
     final state = service.snapshotToState(snapshot);
-    expect(state.entries.single.name, 'Gmail');
-    expect(state.entries.single.categoryId, state.categories.firstWhere((c) => c.name == 'Google').id);
-    expect(state.entries.single.tagIds.single, state.tags.single.id);
+    await repo.replaceAll(state);
+
+    // 旧数据被清空，新数据完整（条目 / 分类 / 标签 / 历史）。
+    expect(repo.entryById('old-1'), isNull);
+    final entries = repo.filteredEntries(const EntryFilter());
+    expect(entries.single.name, 'Gmail');
+    expect(entries.single.categoryId,
+        store.state.categories.firstWhere((c) => c.name == 'Google').id);
+    expect(
+      store.state.passwordHistory.single.password,
+      'old-pw',
+      reason: '恢复后密码历史随条目完整写入',
+    );
+    expect(repo.snapshot.tags.single.name, '常用');
+    // 锁定后明文状态不可访问。
+    repo.lock();
+    expect(() => repo.snapshot, throwsStateError);
+  });
+
+  test('不支持的备份格式版本被拒绝', () async {
+    final snapshot = BackupSnapshot.fromState(
+      entries: const [],
+      categoryList: const [],
+      tagList: const [],
+      history: const [],
+    );
+    final bytes = await service.exportBackup(snapshot, 'pw');
+    final patched = List<int>.of(bytes)..[7] = 2; // formatVersion u32 LE → 2
+    expect(
+      () => service.importBackup(Uint8List.fromList(patched), 'pw'),
+      throwsA(isA<BackupException>()),
+    );
   });
 }

@@ -3,6 +3,8 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:vaultly/models/entry_filter.dart';
+import 'package:vaultly/models/vault_models.dart';
 import 'package:vaultly/services/csv_import_service.dart';
 import 'package:vaultly/services/vault_repository.dart';
 import 'package:vaultly/services/vault_store.dart';
@@ -72,6 +74,20 @@ void main() {
       expect(mapping.fields[CsvField.totp], 10);
     });
 
+    test('Firefox / LastPass / 1Password 预设可识别', () {
+      // Firefox 导出（logins.csv）。
+      const firefoxHeader = ['url', 'username', 'password', 'httpRealm', 'notes'];
+      expect(service.detectPreset(firefoxHeader)!.name, 'Firefox');
+      // LastPass 导出。
+      const lastpassHeader = ['url', 'username', 'password', 'extra', 'name'];
+      expect(service.detectPreset(lastpassHeader)!.name, 'LastPass');
+      // 1Password 导出。
+      const onePasswordHeader = [
+        'Title', 'Url', 'Username', 'Password', 'OTPAuth', 'Notes',
+      ];
+      expect(service.detectPreset(onePasswordHeader)!.name, '1Password');
+    });
+
     test('无命中列时返回 null（手动映射）', () {
       expect(service.detectPreset(['foo', 'bar']), isNull);
     });
@@ -126,7 +142,7 @@ void main() {
 
   group('导入与报告', () {
     late VaultRepository repo;
-    Directory tmp;
+    late Directory tmp;
     VaultStore? store;
 
     setUp(() async {

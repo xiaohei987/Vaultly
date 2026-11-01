@@ -21,6 +21,9 @@ class SettingsService {
   /// 上次成功导出备份时间（30 天备份提醒，ADR 0006 / features/0002）。
   int? lastBackupAt;
 
+  /// 主题模式（0 跟随系统 / 1 浅色 / 2 深色）。非敏感项。
+  int themeMode = 0;
+
   Future<void> load() async {
     if (!file.existsSync()) {
       return;
@@ -31,12 +34,14 @@ class SettingsService {
       autoLockMinutes = (json['autoLockMinutes'] ?? 5) as int;
       biometricEnabled = (json['biometricEnabled'] ?? false) as bool;
       lastBackupAt = json['lastBackupAt'] as int?;
+      themeMode = (json['themeMode'] ?? 0) as int;
     } on Object {
       // 设置文件损坏时回到默认值。
       clipboardClearSeconds = 60;
       autoLockMinutes = 5;
       biometricEnabled = false;
       lastBackupAt = null;
+      themeMode = 0;
     }
   }
 
@@ -48,6 +53,7 @@ class SettingsService {
         'autoLockMinutes': autoLockMinutes,
         'biometricEnabled': biometricEnabled,
         'lastBackupAt': lastBackupAt,
+        'themeMode': themeMode,
       }),
       flush: true,
     );

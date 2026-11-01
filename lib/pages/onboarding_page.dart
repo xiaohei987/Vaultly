@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../services/vault_session.dart';
 import '../state/providers.dart';
+import '../widgets/auth_shell.dart';
+import '../widgets/error_banner.dart';
+import '../widgets/strength_meter.dart';
+import 'backup/backup_restore_page.dart';
 
 /// 首次使用引导：创建主密码（ADR 0006：明确告知无找回）或从备份恢复。
 class OnboardingPage extends ConsumerStatefulWidget {
@@ -77,75 +80,65 @@ class _OnboardingPageState extends ConsumerState<OnboardingPage> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 420),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const Icon(Icons.lock_outline, size: 72),
-                  const SizedBox(height: 12),
-                  Text(
-                    '欢迎使用 Vaultly',
-                    style: Theme.of(context).textTheme.headlineSmall,
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    '本地优先 · 加密存储 · 无主密码找回\n'
-                    '遗忘主密码且无备份时数据不可恢复',
-                    textAlign: TextAlign.center,
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                  const SizedBox(height: 32),
-                  TextField(
-                    controller: _passwordController,
-                    obscureText: _obscure,
-                    enableSuggestions: false,
-                    autocorrect: false,
-                    decoration: InputDecoration(
-                      labelText: '主密码（至少 8 位）',
-                      suffixIcon: IconButton(
-                        icon: Icon(
-                          _obscure ? Icons.visibility_off : Icons.visibility,
-                        ),
-                        onPressed: () => setState(() => _obscure = !_obscure),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  TextField(
-                    controller: _confirmController,
-                    obscureText: _obscure,
-                    enableSuggestions: false,
-                    autocorrect: false,
-                    decoration: const InputDecoration(
-                      labelText: '再次输入主密码',
-                    ),
-                  ),
-                  if (_error != null) ...[
-                    const SizedBox(height: 12),
-                    Text(
-                      _error!,
-                      style: TextStyle(color: Theme.of(context).colorScheme.error),
-                    ),
-                  ],
-                  const SizedBox(height: 24),
-                  FilledButton(
-                    onPressed: _busy ? null : _create,
-                    child: Text(_busy ? '正在创建…' : '创建账号库'),
-                  ),
-                ],
+    return AuthShell(
+      title: '欢迎使用 Vaultly',
+      subtitle: '本地优先 · 加密存储 · 无主密码找回\n'
+          '遗忘主密码且无备份时数据不可恢复',
+      children: [
+        TextField(
+          controller: _passwordController,
+          obscureText: _obscure,
+          enableSuggestions: false,
+          autocorrect: false,
+          onChanged: (_) => setState(() {}),
+          decoration: InputDecoration(
+            labelText: '主密码（至少 8 位）',
+            suffixIcon: IconButton(
+              icon: Icon(
+                _obscure ? Icons.visibility_off : Icons.visibility,
               ),
+              onPressed: () => setState(() => _obscure = !_obscure),
             ),
           ),
         ),
-      ),
+        StrengthMeter(password: _passwordController.text),
+        const SizedBox(height: 16),
+        TextField(
+          controller: _confirmController,
+          obscureText: _obscure,
+          enableSuggestions: false,
+          autocorrect: false,
+          decoration: const InputDecoration(
+            labelText: '再次输入主密码',
+          ),
+        ),
+        if (_error != null) ...[
+          const SizedBox(height: 12),
+          ErrorBanner(message: _error!),
+        ],
+        const SizedBox(height: 24),
+        FilledButton(
+          onPressed: _busy ? null : _create,
+          child: Text(_busy ? '正在创建…' : '创建账号库'),
+        ),
+        const SizedBox(height: 12),
+        // features/0002：首次启动检测到无库时提供备份恢复入口。
+        OutlinedButton.icon(
+          onPressed: _busy
+              ? null
+              : () async {
+                  await Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const BackupRestorePage(
+                        initialSetup: true,
+                      ),
+                    ),
+                  );
+                },
+          icon: const Icon(Icons.restore_outlined),
+          label: const Text('从加密备份恢复'),
+        ),
+      ],
     );
   }
 }

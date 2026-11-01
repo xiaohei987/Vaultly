@@ -1,8 +1,6 @@
 import 'dart:io';
 import 'dart:typed_data';
 
-import '../core/ids.dart';
-import '../models/vault_models.dart';
 import 'crypto/cipher.dart';
 import 'crypto/key_wrapper.dart';
 import 'platform/platform_channels.dart';
@@ -94,11 +92,39 @@ class VaultSession {
   }
 
   Future<void> _openWithDek(VaultMeta meta, List<int> dek) async {
+    // 旧仓库实例（若存在）随流控制器一并释放，避免悬空订阅。
+    await _repository?.dispose();
     final store = VaultStore(file: _vaultFile);
     await store.load(dek);
     _meta = meta;
     _repository = _repositoryFactory(store);
     _repository!.dek = Uint8List.fromList(dek);
+  }
+
+  /// 校验主密码是否正确：仅做 KDF 解包验证，不解锁、不重建仓库
+  /// （导出确认等场景使用，避免干扰已订阅的仓库流，features/0002）。
+  Future<bool> verifyMasterPassword(String password) async {
+    final meta = _loadMeta();
+    try {
+      await _keyWrapper.unwrapWithPassword(meta, password);
+      return true;
+    } on KeyWrapException {
+      return false;
+    }
+  }
+
+  /// 首次使用时从加密备份建库（features/0002 恢复入口）：以备份的主密码
+  /// 创建新库，再整库写入快照内容。快照解密校验由调用方先行完成。
+  Future<void> createVaultFromBackup(
+    VaultState replacement,
+    String masterPassword,
+  ) async {
+    await createVault(masterPassword);
+    final repo = _repository;
+    if (repo == null || !repo.isUnlocked) {
+      throw StateError('库未就绪');
+    }
+    await repo.replaceAll(replacement);
   }
 
   /// 锁定：清内存密钥与明文状态。

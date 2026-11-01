@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
@@ -123,8 +122,9 @@ class TotpService {
     }
     final digits = int.tryParse(params['digits'] ?? '') ?? 6;
     final period = int.tryParse(params['period'] ?? '') ?? 30;
+    // otpauth 参数为 SHA1/SHA256/SHA512 大写；枚举名为小写，比较需归一。
     final algorithm = TotpAlgorithm.values.firstWhere(
-      (a) => a.name == (params['algorithm'] ?? 'SHA1').toUpperCase(),
+      (a) => a.name.toUpperCase() == (params['algorithm'] ?? 'SHA1').toUpperCase(),
       orElse: () => TotpAlgorithm.sha1,
     );
     return ParsedTotpSecret(
@@ -171,5 +171,20 @@ class TotpService {
     }
     return result;
   }
+}
+
+/// 粘贴输入的 TOTP 解析结果（features/0001：裸 Base32 或 otpauth:// 链接）。
+class ParsedTotpSecret {
+  const ParsedTotpSecret({
+    required this.secretBase32,
+    required this.algorithm,
+    required this.digits,
+    required this.period,
+  });
+
+  final String secretBase32;
+  final TotpAlgorithm algorithm;
+  final int digits;
+  final int period;
 }
 

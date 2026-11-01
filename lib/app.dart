@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'state/providers.dart';
+import 'theme/app_theme.dart';
 import 'widgets/lock_gate.dart';
 
 /// 应用根组件：主题 + 生命周期自动锁定。
@@ -30,7 +31,14 @@ class _VaultlyAppState extends ConsumerState<VaultlyApp> with WidgetsBindingObse
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // 自动锁定：退到后台超过设定时长即锁定（features/0001 安全能力）。
+    // 设为 0 表示「切后台立即锁定」。
     if (state == AppLifecycleState.paused) {
+      final minutes = ref.read(autoLockMinutesProvider).value ?? 5;
+      if (minutes <= 0) {
+        ref.read(sessionProvider.notifier).lock();
+        _pausedAt = null;
+        return;
+      }
       _pausedAt = DateTime.now();
     } else if (state == AppLifecycleState.resumed) {
       final pausedAt = _pausedAt;
@@ -55,25 +63,13 @@ class _VaultlyAppState extends ConsumerState<VaultlyApp> with WidgetsBindingObse
 
   @override
   Widget build(BuildContext context) {
+    final themeMode = ref.watch(themeModeProvider);
     return MaterialApp(
       title: 'Vaultly',
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF045AB0)),
-        useMaterial3: true,
-        inputDecorationTheme: const InputDecorationTheme(
-          border: OutlineInputBorder(),
-        ),
-      ),
-      darkTheme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF045AB0),
-          brightness: Brightness.dark,
-        ),
-        useMaterial3: true,
-        inputDecorationTheme: const InputDecorationTheme(
-          border: OutlineInputBorder(),
-        ),
-      ),
+      navigatorKey: appNavigatorKey,
+      theme: VaultlyTheme.light(),
+      darkTheme: VaultlyTheme.dark(),
+      themeMode: themeMode,
       home: const LockGate(),
     );
   }

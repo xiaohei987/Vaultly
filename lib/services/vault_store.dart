@@ -1,6 +1,5 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math';
 import 'dart:typed_data';
 
 import '../core/ids.dart';
@@ -26,11 +25,9 @@ class VaultStore {
 
   final File file;
   final CipherService _cipher;
-  final Random _random = Random.secure();
 
   /// 内存中的库状态；未加载时为 null。
   VaultState? _state;
-  bool _dirty = false;
 
   VaultState get state {
     final s = _state;
@@ -46,7 +43,6 @@ class VaultStore {
   Future<void> load(List<int> dek) async {
     if (!file.existsSync()) {
       _state = VaultState.initial();
-      _dirty = true;
       await flush(dek);
       return;
     }
@@ -73,7 +69,6 @@ class VaultStore {
     _state = VaultState.fromJson(
       jsonDecode(utf8.decode(plain)) as Map<String, Object?>,
     );
-    _dirty = false;
   }
 
   /// 将当前状态加密写盘（原子替换）。
@@ -83,18 +78,16 @@ class VaultStore {
       throw StateError('Vault 尚未解锁加载');
     }
     final jsonBytes = utf8.encode(jsonEncode(s.toJson()));
-    final nonce = _randomBytes(_nonceLength);
     final box = await _cipher.encrypt(jsonBytes, dek);
     final out = BytesBuilder()
       ..add(_magic)
       ..addByte(_formatVersion)
-      ..add(nonce)
+      ..add(box.nonce)
       ..add(box.cipherText)
       ..add(box.mac);
     final tmp = File('${file.path}.tmp');
     await tmp.writeAsBytes(out.toBytes(), flush: true);
     await tmp.rename(file.path);
-    _dirty = false;
   }
 
   /// 修改状态并写盘的统一入口。
@@ -107,15 +100,6 @@ class VaultStore {
   /// 释放内存中的明文状态（锁定时调用）。
   void lock() {
     _state = null;
-    _dirty = false;
-  }
-
-  Uint8List _randomBytes(int length) {
-    final bytes = Uint8List(length);
-    for (var i = 0; i < length; i++) {
-      bytes[i] = _random.nextInt(256);
-    }
-    return bytes;
   }
 
   static bool _listEquals(List<int> a, List<int> b) {
@@ -146,7 +130,6 @@ class VaultState {
   final List<PasswordHistoryItem> passwordHistory;
 
   factory VaultState.initial() {
-    final now = DateTime.now().millisecondsSinceEpoch;
     final categories = BuiltInCategories.names
         .asMap()
         .map(

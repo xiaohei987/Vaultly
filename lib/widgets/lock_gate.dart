@@ -5,14 +5,24 @@ import '../pages/home_shell.dart';
 import '../pages/onboarding_page.dart';
 import '../pages/unlock_page.dart';
 import '../state/providers.dart';
+import 'auth_shell.dart';
 
 /// 启动门：按会话阶段路由到引导 / 解锁 / 主界面。
+///
+/// 阶段离开「已解锁」时清空导航栈（popUntil 首页），
+/// 避免锁定后残留含明文凭据的历史页面（features/0001 安全能力）。
 class LockGate extends ConsumerWidget {
   const LockGate({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final session = ref.watch(sessionProvider);
+    ref.listen<SessionState>(sessionProvider, (previous, next) {
+      if (previous?.phase == AppPhase.unlocked &&
+          next.phase != AppPhase.unlocked) {
+        appNavigatorKey.currentState?.popUntil((route) => route.isFirst);
+      }
+    });
     switch (session.phase) {
       case AppPhase.loading:
         return const _LoadingScaffold(error: null);
@@ -33,14 +43,15 @@ class _LoadingScaffold extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     return Scaffold(
       body: Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(Icons.lock_outline, size: 64),
+            const BrandMark(),
             const SizedBox(height: 16),
-            Text('Vaultly', style: Theme.of(context).textTheme.headlineSmall),
+            Text('Vaultly', style: theme.textTheme.headlineSmall),
             const SizedBox(height: 24),
             if (error == null)
               const CircularProgressIndicator()
@@ -49,7 +60,7 @@ class _LoadingScaffold extends StatelessWidget {
                 padding: const EdgeInsets.symmetric(horizontal: 24),
                 child: Text(
                   error!,
-                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                  style: TextStyle(color: theme.colorScheme.error),
                   textAlign: TextAlign.center,
                 ),
               ),

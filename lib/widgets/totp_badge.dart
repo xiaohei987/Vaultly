@@ -70,6 +70,8 @@ class _TotpBadgeState extends State<TotpBadge> {
       return const SizedBox.shrink();
     }
     final theme = Theme.of(context);
+    // 剩余不足 5 秒转警示红（颜色之外仍有进度条长度作冗余指示）。
+    final urgent = _progress * widget.period * 1000 <= 5000;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -78,9 +80,9 @@ class _TotpBadgeState extends State<TotpBadge> {
             Text(
               _code.isEmpty ? '……' : _code,
               style: theme.textTheme.headlineMedium?.copyWith(
-                fontFeatures: const [],
+                fontFeatures: const [FontFeature.tabularFigures()],
+                fontWeight: FontWeight.w600,
                 letterSpacing: 4,
-                fontVariations: const [],
               ),
             ),
             const SizedBox(width: 12),
@@ -91,7 +93,13 @@ class _TotpBadgeState extends State<TotpBadge> {
             ),
           ],
         ),
-        LinearProgressIndicator(value: _progress, minHeight: 3),
+        const SizedBox(height: 8),
+        LinearProgressIndicator(
+          value: _progress,
+          minHeight: 6,
+          borderRadius: BorderRadius.circular(999),
+          color: urgent ? theme.colorScheme.error : theme.colorScheme.primary,
+        ),
       ],
     );
   }

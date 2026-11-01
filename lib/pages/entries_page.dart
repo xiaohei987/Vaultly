@@ -1,10 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../models/entry_filter.dart';
-import '../models/vault_models.dart';
-import '../services/weak_password.dart';
 import '../state/providers.dart';
+import '../widgets/empty_state.dart';
 import '../widgets/entry_tile.dart';
 import 'entry/entry_detail_page.dart';
 import 'entry/entry_edit_page.dart';
@@ -20,7 +18,6 @@ class EntriesPage extends ConsumerStatefulWidget {
 
 class _EntriesPageState extends ConsumerState<EntriesPage> {
   final _searchController = TextEditingController();
-  final _detector = const WeakPasswordDetector();
 
   @override
   void dispose() {
@@ -36,6 +33,7 @@ class _EntriesPageState extends ConsumerState<EntriesPage> {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
     final filter = ref.watch(entryFilterProvider);
+    final detector = ref.watch(weakPasswordDetectorProvider);
     return StreamBuilder<VaultSnapshot>(
       stream: repo.stream,
       initialData: repo.snapshot,
@@ -69,7 +67,7 @@ class _EntriesPageState extends ConsumerState<EntriesPage> {
           body: Column(
             children: [
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
                 child: TextField(
                   controller: _searchController,
                   onChanged: (kw) => ref
@@ -78,7 +76,6 @@ class _EntriesPageState extends ConsumerState<EntriesPage> {
                   decoration: InputDecoration(
                     hintText: '搜索名称 / 账号 / 平台 / 备注',
                     prefixIcon: const Icon(Icons.search),
-                    isDense: true,
                     suffixIcon: filter.keyword.isEmpty
                         ? null
                         : IconButton(
@@ -96,17 +93,31 @@ class _EntriesPageState extends ConsumerState<EntriesPage> {
               if (!filter.trash) _buildFilterBar(context, data),
               Expanded(
                 child: entries.isEmpty
-                    ? Center(
-                        child: Text(
-                          filter.trash ? '回收站为空' : '还没有账号条目，点击 + 添加',
-                          style: Theme.of(context).textTheme.bodyMedium,
-                        ),
+                    ? EmptyState(
+                        icon: filter.trash
+                            ? Icons.delete_outline_rounded
+                            : Icons.key_rounded,
+                        title: filter.trash ? '回收站为空' : '还没有账号条目',
+                        message: filter.trash
+                            ? '删除的条目会在这里保留，可随时恢复'
+                            : '添加第一个账号，数据全部加密存储在本机',
+                        actionLabel:
+                            filter.trash ? null : '添加账号',
+                        onAction: filter.trash
+                            ? null
+                            : () async {
+                                await Navigator.of(context).push(
+                                  MaterialPageRoute<void>(
+                                    builder: (_) => const EntryEditPage(),
+                                  ),
+                                );
+                              },
                       )
                     : ListView.builder(
                         itemCount: entries.length,
                         itemBuilder: (context, i) {
                           final entry = entries[i];
-                          final weak = _detector.evaluate(entry.password);
+                          final weak = detector.evaluate(entry.password);
                           final reused = entry.password.isNotEmpty &&
                               repo.reuseCount(entry.id, entry.password) > 1;
                           return EntryTile(
@@ -140,7 +151,7 @@ class _EntriesPageState extends ConsumerState<EntriesPage> {
       height: 56,
       child: ListView(
         scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
         children: [
           FilterChip(
             selected: filter.favoritesOnly,

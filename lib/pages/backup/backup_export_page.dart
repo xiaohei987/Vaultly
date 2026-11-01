@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../services/backup_service.dart';
 import '../../state/providers.dart';
+import '../../widgets/error_banner.dart';
 
 /// 导出备份（features/0002）：输入主密码 → 生成 .vaultly → 系统分享。
 class BackupExportPage extends ConsumerStatefulWidget {
@@ -36,8 +37,13 @@ class _BackupExportPageState extends ConsumerState<BackupExportPage> {
       _error = null;
     });
     try {
-      // 先校验主密码（复用解锁路径，避免导出错误密码的备份）。
-      await session!.unlockWithPassword(_passwordController.text);
+      // 仅校验主密码（KDF 解包验证），不解锁、不重建仓库，
+      // 避免替换会话中的仓库实例导致已订阅列表流失效（features/0002）。
+      final verified = await session!.verifyMasterPassword(_passwordController.text);
+      if (!verified) {
+        setState(() => _error = '主密码错误');
+        return;
+      }
       final service = BackupService();
       final snapshot = service.snapshotFromRepository(repo);
       final bytes = await service.exportBackup(snapshot, _passwordController.text);
@@ -111,10 +117,7 @@ class _BackupExportPageState extends ConsumerState<BackupExportPage> {
           ),
           if (_error != null) ...[
             const SizedBox(height: 12),
-            Text(
-              _error!,
-              style: TextStyle(color: Theme.of(context).colorScheme.error),
-            ),
+            ErrorBanner(message: _error!),
           ],
           const SizedBox(height: 24),
           FilledButton(

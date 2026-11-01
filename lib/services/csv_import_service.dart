@@ -87,10 +87,13 @@ class CsvImportService {
 
   /// 解析 CSV 文本为行列。返回 null 表示无可解析内容。
   List<List<String>> parse(String content) {
-    final rows = const csv.ListToCsvConverter().convert;
-    final parsed = const csv.CsvToListConverter(
+    // csv 包默认行尾为 \r\n；浏览器 / 密码管理器导出既有 \r\n 也有 \n，
+    // 按内容自动适配，避免 \n 行尾文件整段被当作单行。
+    final eol = content.contains('\r\n') ? '\r\n' : '\n';
+    final parsed = csv.CsvToListConverter(
       shouldParseNumbers: false,
       allowInvalid: false,
+      eol: eol,
     ).convert(content);
     // 去掉完全空行。
     return parsed
@@ -185,6 +188,7 @@ class CsvImportService {
   /// - 全部条目归入自动创建的「导入」分类；
   /// - [skipIds] 为用户选择跳过的重复行（按数据行号，自 1 起，不含表头）；
   /// - 返回报告：成功 N 条、跳过 M 条、失败 K 条（含行号与原因）。
+  /// 全部条目一次性批量写入，避免逐行触发全库加密重写落盘。
   Future<CsvImportReport> importRows({
     required VaultRepository repository,
     required List<List<String>> rows,
@@ -193,43 +197,50 @@ class CsvImportService {
     required String importCategoryId,
   }) async {
     final report = CsvImportReport();
+    final pending = <AccountEntry>[];
+    final now = DateTime.now().millisecondsSinceEpoch;
     for (var i = 1; i < rows.length; i++) {
       final rowNumber = i; // 数据行号（自 1 起，不含表头）
-      try {
-        if (skipRowNumbers.contains(rowNumber)) {
-          report.skipped.add(rowNumber);
-          continue;
-        }
-        final mapped = _mapRow(rows[i], mapping);
-        if (mapped.name.isEmpty && mapped.account.isEmpty) {
-          report.failed.add(
-            RowFailure(rowNumber: rowNumber, reason: '名称与账号均为空'),
-          );
-          continue;
-        }
-        final now = DateTime.now().millisecondsSinceEpoch;
-        await repository.addEntries([
-          AccountEntry(
-            id: uuidV4(),
-            categoryId: importCategoryId,
-            name: mapped.name.isEmpty ? '(未命名)' : mapped.name,
-            account: mapped.account,
-            password: mapped.password,
-            totpSecret: mapped.totpSecret,
-            note: mapped.note,
-            createdAt: now,
-            updatedAt: now,
-          ),
-        ]);
-        report.imported.add(rowNumber);
-      } on Object catch (e) {
+      if (skipRowNumbers.contains(rowNumber)) {
+        report.skipped.add(rowNumber);
+        continue;
+      }
+      final mapped = _mapRow(rows[i], mapping);
+      if (mapped.name.isEmpty && mapped.account.isEmpty) {
+        report.failed.add(
+          RowFailure(rowNumber: rowNumber, reason: '名称与账号均为空'),
+        );
+        continue;
+      }
+      pending.add(
+        AccountEntry(
+          id: uuidV4(),
+          categoryId: importCategoryId,
+          name: mapped.name.isEmpty ? '(未命名)' : mapped.name,
+          account: mapped.account,
+          password: mapped.password,
+          totpSecret: mapped.totpSecret,
+          note: mapped.note,
+          createdAt: now,
+          updatedAt: now,
+        ),
+      );
+      report.imported.add(rowNumber);
+    }
+    try {
+      await repository.addEntries(pending);
+    } on Object catch (e) {
+      // 批量写入失败时，将全部待写入行记为失败并回滚报告。
+      for (final rowNumber in report.imported) {
         report.failed.add(RowFailure(rowNumber: rowNumber, reason: e.toString()));
       }
+      report.imported.clear();
     }
     return report;
   }
 
   /// 确保内置「导入」分类存在，返回其 id。
+  /// 缺失（如旧版本库文件）时按预置分类重建，保持不可删除语义（interfaces/0001）。
   Future<String> ensureImportCategory(VaultRepository repository) async {
     final categories = repository.snapshot.categories;
     for (final c in categories) {
@@ -239,6 +250,7 @@ class CsvImportService {
     }
     final created = await repository.createCategory(
       BuiltInCategories.importCategoryName,
+      builtIn: true,
     );
     return created.id;
   }
@@ -278,11 +290,13 @@ class CsvMapping {
     if (existing != null) {
       roles.remove(existing);
     }
-    fields.forEach((f, col) {
-      if (col == column && f != field) {
-        fields.remove(f);
-      }
-    });
+    final conflicts = [
+      for (final e in fields.entries)
+        if (e.value == column && e.key != field) e.key,
+    ];
+    for (final f in conflicts) {
+      fields.remove(f);
+    }
     fields[field] = column;
     roles[column] = ColumnRole.unmapped;
   }

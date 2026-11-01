@@ -1,16 +1,15 @@
 import 'dart:convert';
-import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
-import 'package:cryptography/cryptography.dart';
-
 import '../core/ids.dart';
+import '../models/entry_filter.dart';
 import '../models/vault_models.dart';
 import '../models/vault_snapshot.dart';
 import 'crypto/cipher.dart';
 import 'crypto/kdf.dart';
 import 'vault_repository.dart';
+import 'vault_store.dart';
 
 /// 加密备份导出与恢复（features/0002）。
 ///
@@ -157,7 +156,9 @@ class BackupService {
         password: s.password,
         totpSecret: s.totp?.secret ?? '',
         totpAlgorithm: TotpAlgorithm.values.firstWhere(
-          (a) => a.name == (s.totp?.algorithm ?? 'SHA1').toUpperCase(),
+          (a) =>
+              a.name.toUpperCase() ==
+              (s.totp?.algorithm ?? 'SHA1').toUpperCase(),
           orElse: () => TotpAlgorithm.sha1,
         ),
         totpDigits: s.totp?.digits ?? 6,

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 启动图标背景色：与应用主题种子色一致（app.dart seedColor 0xFF045AB0）。 -->
+    <color name="ic_launcher_background">#045AB0</color>
+</resources>

@@ -12,25 +12,22 @@ import 'vault_store.dart';
 /// （更新 password 自动写入并裁剪至保留条数）、分类与标签管理。
 /// 所有变更后广播新快照；[dek] 由解锁会话持有、仅在内存。
 class VaultRepository {
-  VaultRepository({required VaultStore store, required this.passwordHistoryLimit})
-      : _store = store;
+  VaultRepository({required this.store, required this.passwordHistoryLimit});
 
   static const int defaultHistoryLimit = 10;
 
-  final VaultStore _store;
+  final VaultStore store;
   final int passwordHistoryLimit;
 
   final _controller = StreamController<VaultSnapshot>.broadcast();
-  Uint8List? _dek;
 
   /// 解锁后的 DEK（仅内存持有；锁定即清除）。
-  Uint8List? get dek => _dek;
-  set dek(Uint8List? value) => _dek = value;
+  Uint8List? dek;
 
-  bool get isUnlocked => _dek != null && _store.isLoaded;
+  bool get isUnlocked => dek != null && store.isLoaded;
 
   Uint8List get _key {
-    final k = _dek;
+    final k = dek;
     if (k == null) {
       throw StateError('Vault 未解锁');
     }
@@ -53,7 +50,7 @@ class VaultRepository {
   }
 
   VaultSnapshot _filtered(EntryFilter filter) {
-    final s = _store.state;
+    final s = store.state;
     var entries = s.entries.where((e) {
       if (filter.trash) {
         if (e.deletedAt == null) {
@@ -105,31 +102,29 @@ class VaultRepository {
 
   // ---- 条目 ----
 
-  /// 新增或保存条目；更新 [AccountEntry.password] 时自动写入密码历史
-  /// 并裁剪至保留条数（interfaces/0001）。
+  /// 新增或保存条目；更新既有条目的 [AccountEntry.password] 时自动把旧值
+  /// 写入密码历史并裁剪至保留条数（interfaces/0001 契约）。[previous]
+  /// 为可选的旧值引用；缺省时以库内当前值为准。
   Future<void> upsertEntry(AccountEntry entry, {AccountEntry? previous}) async {
     final dek = _key;
     final now = DateTime.now().millisecondsSinceEpoch;
-    await _store.mutate(dek, (s) {
+    await store.mutate(dek, (s) {
       final idx = s.entries.indexWhere((e) => e.id == entry.id);
-      final saved = idx >= 0
-          ? entry.copyWith(updatedAt: now)
-          : entry.copyWith(updatedAt: now);
+      final saved = entry.copyWith(updatedAt: now);
+      final oldPassword =
+          previous?.password ?? (idx >= 0 ? s.entries[idx].password : '');
       if (idx >= 0) {
         s.entries[idx] = saved;
       } else {
         s.entries.add(saved);
       }
       // 密码历史：仅在既有条目密码被修改时记录旧值。
-      if (idx >= 0 &&
-          previous != null &&
-          previous.password.isNotEmpty &&
-          previous.password != saved.password) {
+      if (idx >= 0 && oldPassword.isNotEmpty && oldPassword != saved.password) {
         s.passwordHistory.add(
           PasswordHistoryItem(
             id: uuidV4(),
             entryId: entry.id,
-            password: previous.password,
+            password: oldPassword,
             changedAt: now,
           ),
         );
@@ -152,7 +147,7 @@ class VaultRepository {
 
   /// 指定条目的密码历史（新→旧）。
   List<PasswordHistoryItem> historyFor(String entryId) {
-    final list = _store.state.passwordHistory
+    final list = store.state.passwordHistory
         .where((h) => h.entryId == entryId)
         .toList()
       ..sort((a, b) => b.changedAt.compareTo(a.changedAt));
@@ -161,7 +156,7 @@ class VaultRepository {
 
   /// 查询单个条目。
   AccountEntry? entryById(String id) {
-    for (final e in _store.state.entries) {
+    for (final e in store.state.entries) {
       if (e.id == id) {
         return e;
       }
@@ -173,7 +168,7 @@ class VaultRepository {
   Future<void> delete(String id) async {
     final dek = _key;
     final now = DateTime.now().millisecondsSinceEpoch;
-    await _store.mutate(dek, (s) {
+    await store.mutate(dek, (s) {
       final idx = s.entries.indexWhere((e) => e.id == id);
       if (idx >= 0) {
         s.entries[idx] = s.entries[idx].copyWith(deletedAt: now);
@@ -185,7 +180,7 @@ class VaultRepository {
   /// 从回收站恢复。
   Future<void> restore(String id) async {
     final dek = _key;
-    await _store.mutate(dek, (s) {
+    await store.mutate(dek, (s) {
       final idx = s.entries.indexWhere((e) => e.id == id);
       if (idx >= 0) {
         s.entries[idx] = s.entries[idx].copyWith(clearDeletedAt: true);
@@ -197,7 +192,7 @@ class VaultRepository {
   /// 彻底删除（级联删除密码历史与标签关联；二次确认由 UI 层负责）。
   Future<void> purge(String id) async {
     final dek = _key;
-    await _store.mutate(dek, (s) {
+    await store.mutate(dek, (s) {
       s.entries.removeWhere((e) => e.id == id);
       s.passwordHistory.removeWhere((h) => h.entryId == id);
     });
@@ -209,27 +204,29 @@ class VaultRepository {
     if (password.isEmpty) {
       return 0;
     }
-    return _store.state.entries
+    return store.state.entries
         .where((e) => e.deletedAt == null && e.password == password)
         .length;
   }
 
   // ---- 分类 ----
 
-  Future<Category> createCategory(String name) async {
+  /// 新建分类。[builtIn] 仅供预置分类（如 CSV 导入的「导入」）缺失时重建，
+  /// 自定义分类保持默认 false。
+  Future<Category> createCategory(String name, {bool builtIn = false}) async {
     final dek = _key;
     final trimmed = name.trim();
     if (trimmed.isEmpty) {
       throw ArgumentError('分类名不能为空');
     }
-    _ensureUniqueCategoryName(_store.state, trimmed);
+    _ensureUniqueCategoryName(store.state, trimmed);
     final category = Category(
       id: uuidV4(),
       name: trimmed,
-      sortOrder: _store.state.categories.length,
-      builtIn: false,
+      sortOrder: store.state.categories.length,
+      builtIn: builtIn,
     );
-    await _store.mutate(dek, (s) => s.categories.add(category));
+    await store.mutate(dek, (s) => s.categories.add(category));
     await _broadcast();
     return category;
   }
@@ -237,7 +234,7 @@ class VaultRepository {
   /// 删除自定义分类；预置分类与仍有条目的分类拒绝删除。
   Future<void> deleteCategory(String id) async {
     final dek = _key;
-    final s = _store.state;
+    final s = store.state;
     final category = s.categoryById(id);
     if (category == null) {
       return;
@@ -249,7 +246,7 @@ class VaultRepository {
     if (hasEntries) {
       throw StateError('分类下仍有条目，无法删除');
     }
-    await _store.mutate(dek, (s2) => s2.categories.removeWhere((c) => c.id == id));
+    await store.mutate(dek, (s2) => s2.categories.removeWhere((c) => c.id == id));
     await _broadcast();
   }
 
@@ -269,13 +266,13 @@ class VaultRepository {
     if (trimmed.isEmpty) {
       throw ArgumentError('标签名不能为空');
     }
-    for (final t in _store.state.tags) {
+    for (final t in store.state.tags) {
       if (t.name == trimmed) {
         return t;
       }
     }
     final tag = Tag(id: uuidV4(), name: trimmed);
-    await _store.mutate(dek, (s) => s.tags.add(tag));
+    await store.mutate(dek, (s) => s.tags.add(tag));
     await _broadcast();
     return tag;
   }
@@ -283,7 +280,7 @@ class VaultRepository {
   /// 删除标签（条目上的关联随之消失）。
   Future<void> deleteTag(String id) async {
     final dek = _key;
-    await _store.mutate(dek, (s) {
+    await store.mutate(dek, (s) {
       s.tags.removeWhere((t) => t.id == id);
       for (var i = 0; i < s.entries.length; i++) {
         if (s.entries[i].tagIds.contains(id)) {
@@ -302,7 +299,7 @@ class VaultRepository {
     if (n.isEmpty && a.isEmpty) {
       return const [];
     }
-    return _store.state.entries.where((e) {
+    return store.state.entries.where((e) {
       if (e.deletedAt != null) {
         return false;
       }
@@ -325,7 +322,7 @@ class VaultRepository {
       return 0;
     }
     final dek = _key;
-    await _store.mutate(dek, (s) {
+    await store.mutate(dek, (s) {
       s.entries.addAll(entries);
       s.passwordHistory.addAll(history);
     });
@@ -336,7 +333,7 @@ class VaultRepository {
   /// 备份恢复用：整库替换（覆盖当前库）。仅接受完整快照。
   Future<void> replaceAll(VaultState replacement) async {
     final dek = _key;
-    await _store.mutate(dek, (s) {
+    await store.mutate(dek, (s) {
       s.entries
         ..clear()
         ..addAll(replacement.entries);
@@ -355,8 +352,8 @@ class VaultRepository {
 
   /// 锁定：丢弃 DEK 引用与内存明文状态。
   void lock() {
-    _dek = null;
-    _store.lock();
+    dek = null;
+    store.lock();
   }
 
   Future<void> dispose() async {

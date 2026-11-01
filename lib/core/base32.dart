@@ -31,7 +31,8 @@ class Base32 {
     return out.toBytes();
   }
 
-  /// 编码（标准无填充），用于展示 / 测试。
+  /// 编码（RFC 4648：输出长度补齐到 8 的倍数，`=` 填充），
+  /// 用于展示 / 测试。
   static String encode(List<int> bytes) {
     var bits = 0;
     var value = 0;
@@ -46,6 +47,9 @@ class Base32 {
     }
     if (bits > 0) {
       out.write(alphabet[(value << (5 - bits)) & 31]);
+    }
+    while (out.length % 8 != 0) {
+      out.write('=');
     }
     return out.toString();
   }

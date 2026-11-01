@@ -1,0 +1,48 @@
+{
+  "schemaVersion": "mimosa-finding-ledger-batch/v1",
+  "batchId": "stop-20261101T042204478Z-30960-db524fec1c8c",
+  "runId": "20261101T042204478Z-30960-db524fec1c8c",
+  "runStatus": "completed",
+  "coverage": {
+    "status": "complete",
+    "reasons": []
+  },
+  "source": {
+    "component": "zcode-hook",
+    "operationId": "Stop"
+  },
+  "revision": "645f69dfaa5ffaaec95c9bf06801c9c7827c736d",
+  "diffHash": "bbf6664d515f182f1aee49f74c9410f897e8f41b1fdcdd8961159d2cd7c893b7",
+  "rulesVersion": "unavailable",
+  "sessionHash": "9dd61c5a7188c26fe624e85f791e5bedad9febed728cf390b6afeb39fc3b3db3",
+  "reportRef": ".mimosa/reports/task-review-session_fe290dae74133fcd00529327024467ea-20261101T042204478Z-30960-db524fec1c8c.json",
+  "events": [
+    {
+      "eventId": "hook-e7153c074d76363af62bab7ac3eb80ed",
+      "findingId": "mimosa-193f1c7a1954c575fe075c8e",
+      "type": "finding_observed",
+      "at": "2026-11-01T04:22:04.478Z",
+      "identity": {
+        "projectRelativeFile": "AGENTS.md",
+        "ruleId": "mimosa.agent.secret-exfiltration",
+        "codeEvidenceHash": "6736e61efaf7df1eddb0868f2550103ed979eaa266619326fc081004a746961d",
+        "confidence": "stable"
+      },
+      "scope": "direct",
+      "line": 70,
+      "endLine": 70,
+      "reasonCode": "observe",
+      "reportedToAgent": false,
+      "evidence": {
+        "kind": "source",
+        "boundary": "candidate",
+        "producer": "deterministic",
+        "evidenceHash": "6736e61efaf7df1eddb0868f2550103ed979eaa266619326fc081004a746961d"
+      },
+      "sequence": 0
+    }
+  ],
+  "observedFindingIds": [],
+  "verifiedFiles": [],
+  "recordedAt": "2026-11-01T04:22:04.926Z"
+}

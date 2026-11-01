@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -5,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:cryptography/cryptography.dart';
 import 'package:vaultly/models/vault_models.dart';
 import 'package:vaultly/services/crypto/cipher.dart';
+import 'package:vaultly/services/crypto/kdf.dart';
 import 'package:vaultly/services/crypto/key_wrapper.dart';
 import 'package:vaultly/services/vault_store.dart';
 
@@ -102,7 +104,7 @@ void main() {
       final hex = bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
       expect(
         hex,
-        'c814d9d1dc7f37aa13f0d77f2494bda1c8de6b016dd388d29952a4c4672b6ce8',
+        '0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659',
       );
     });
   });
@@ -203,7 +205,7 @@ void main() {
   });
 }
 
-List<int> utf8ToList(String s) => s.codeUnits;
+List<int> utf8ToList(String s) => utf8.encode(s);
 
 AccountEntry _makeEntry(String name) {
   final now = DateTime.now().millisecondsSinceEpoch;

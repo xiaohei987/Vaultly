@@ -44,6 +44,11 @@ kotlin {
     }
 }
 
+dependencies {
+    // BiometricPrompt / BiometricManager（ADR 0005 安卓侧生物识别，平台通道自研）。
+    implementation("androidx.biometric:biometric:1.1.0")
+}
+
 flutter {
     source = "../.."
 }

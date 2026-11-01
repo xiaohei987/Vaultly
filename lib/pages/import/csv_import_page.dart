@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../models/vault_models.dart';
 import '../../services/csv_import_service.dart';
 import '../../state/providers.dart';
+import '../../widgets/error_banner.dart';
 
 /// CSV 导入向导（features/0003）：
 /// 选择 CSV → 列映射预览（前 5 行）→ 重复确认 → 导入报告。
@@ -58,10 +59,7 @@ class _CsvImportPageState extends ConsumerState<CsvImportPage> {
         ),
         const SizedBox(height: 24),
         if (_error != null) ...[
-          Text(
-            _error!,
-            style: TextStyle(color: Theme.of(context).colorScheme.error),
-          ),
+          ErrorBanner(message: _error!),
           const SizedBox(height: 12),
         ],
         FilledButton.icon(
@@ -290,7 +288,7 @@ class _CsvImportPageState extends ConsumerState<CsvImportPage> {
         _duplicates = duplicates;
         _skipRows.clear();
         _skipRows.addAll(duplicates.keys);
-        _step = duplicates.isEmpty ? _Step.duplicates : _Step.duplicates;
+        _step = _Step.duplicates;
       });
       if (duplicates.isEmpty) {
         await _doImport();
@@ -379,10 +377,25 @@ class _CsvImportPageState extends ConsumerState<CsvImportPage> {
 
   Widget _buildReport(BuildContext context) {
     final report = _report!;
+    final theme = Theme.of(context);
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        const Icon(Icons.task_alt, size: 56),
+        Center(
+          child: Container(
+            width: 72,
+            height: 72,
+            decoration: BoxDecoration(
+              color: theme.colorScheme.primaryContainer,
+              borderRadius: BorderRadius.circular(24),
+            ),
+            child: Icon(
+              Icons.task_alt,
+              size: 32,
+              color: theme.colorScheme.onPrimaryContainer,
+            ),
+          ),
+        ),
         const SizedBox(height: 12),
         Text(
           '导入完成：成功 ${report.importedCount} 条，跳过 ${report.skippedCount} 条，'
