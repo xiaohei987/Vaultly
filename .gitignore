@@ -1,0 +1,61 @@
+# ===== 本地规划文档：不跟踪（见 agent.md 第 5 节「Git 跟踪规则」）=====
+agent.md
+docs/
+
+# ===== 操作系统 =====
+.DS_Store
+Thumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+
+# ===== IDE / 编辑器 =====
+.idea/
+.vscode/
+*.iml
+*.swp
+
+# ===== ZCode 本地配置 =====
+.zcode/
+
+# ===== 日志与临时文件 =====
+*.log
+*.tmp
+*.bak
+
+# ===== 构建产物 =====
+build/
+dist/
+out/
+node_modules/
+
+# ===== Flutter / Dart =====
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+.pub-cache/
+.pub/
+coverage/
+
+# Android
+android/.gradle/
+android/local.properties
+android/app/.cxx/
+**/android/**/gradle-wrapper.jar
+
+# iOS
+ios/Pods/
+ios/.symlinks/
+ios/Flutter/Flutter.framework
+ios/Flutter/Flutter.podspec
+ios/ServiceDefinitions.json
+ios/Runner/GeneratedPluginRegistrant.*
+
+# ===== 密钥与证书（严禁入库）=====
+*.keystore
+*.jks
+*.p12
+*.pem
+*.key
+key.properties
+secrets/
