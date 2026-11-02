@@ -1,6 +1,7 @@
 # ===== 开发规范：不跟踪，仅本地保留（见 AGENTS.md 第 5 节「Git 跟踪规则」）=====
 agent.md
 AGENTS.md
+IPHONE_GUIDE.md
 
 # ===== 操作系统 =====
 .DS_Store

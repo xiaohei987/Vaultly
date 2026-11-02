@@ -1,0 +1,117 @@
+# Vaultly iOS 云端构建流水线（Codemagic，https://codemagic.io）
+#
+# 背景：本开发机为 Windows，无法本地构建 iOS（Flutter 的 iOS 构建必须由 macOS 完成）。
+# 证书获取、签名、构建全部在 Codemagic 的 macOS 实例（Mac mini M2）上进行。
+#
+# 凭据纪律：本文件不含任何密钥材料。App Store Connect API 密钥（.p8）等一律
+# 存放于 Codemagic 网页端的环境变量组 appstore_credentials（勾选 Secret），
+# 永不提交 git（见 AGENTS.md 第 4.4 / 5 节）。
+#
+# 三个工作流：
+#   ios-testflight — App Store 签名 → 自动上传 TestFlight 仅内部测试（推荐）：
+#                    iPhone 装 TestFlight 后即可用，手机端零维护；
+#                    单个构建 90 天过期，靠定期重建保持可用。
+#   ios-adhoc      — Ad-hoc 签名 → 从 Codemagic 网页下载 .ipa，
+#                    Windows 上用 Sideloadly 装到已注册 UDID 的 iPhone，
+#                    描述文件约 1 年有效。
+#   ios-unsigned   — 免签名 IPA（不需要任何苹果账号、免费路线用）：
+#                    从 Codemagic 下载后经 AltStore 用免费 Apple ID 安装，
+#                    7 天有效、靠 AltStore 定期重签续期。
+#
+# Codemagic CLI（app-store-connect / keychain / xcode-project）会自动读取
+# 环境变量组中的 APP_STORE_CONNECT_PRIVATE_KEY / KEY_IDENTIFIER / ISSUER_ID。
+
+workflows:
+  ios-testflight:
+    name: Vaultly iOS → TestFlight
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    environment:
+      # 与本地固定版本一致（run.bat），pubspec 要求 Dart ^3.13.7
+      flutter: 3.47.9
+      groups:
+        - appstore_credentials
+    scripts:
+      - name: 安装依赖
+        script: |
+          flutter packages pub get
+      - name: 单元测试
+        script: |
+          flutter test
+      - name: 获取签名证书与描述文件
+        script: |
+          keychain initialize
+          app-store-connect fetch-signing-files com.vaultly.app \
+            --type IOS_APP_STORE --create
+          keychain add-certificates
+          xcode-project use-profiles
+      - name: 标记仅内部测试（免 Beta 审核）
+        script: |
+          xcode-project use-profiles \
+            --custom-export-options='{"testFlightInternalTestingOnly": true}'
+      - name: 构建并签名 IPA
+        script: |
+          flutter build ipa --release \
+            --export-options-plist=$HOME/export_options.plist
+    publishing:
+      app_store_connect:
+        api_key: $APP_STORE_CONNECT_PRIVATE_KEY
+        key_id: $APP_STORE_CONNECT_KEY_IDENTIFIER
+        issuer_id: $APP_STORE_CONNECT_ISSUER_ID
+        # 仅内部测试：不触发 Beta 审核，构建处理完成后内部测试员即可安装
+        submit_to_testflight: false
+        expire_build_submitted_for_review: true
+
+  ios-adhoc:
+    name: Vaultly iOS → Ad-hoc IPA（Sideloadly 安装用）
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    environment:
+      flutter: 3.47.9
+      groups:
+        - appstore_credentials
+    scripts:
+      - name: 安装依赖
+        script: |
+          flutter packages pub get
+      - name: 获取 Ad-hoc 签名
+        script: |
+          keychain initialize
+          # 环境变量组里可选配置 DEVICE_UDID / DEVICE_NAME，构建时自动注册设备；
+          # 不配置则需先在 App Store Connect 网页端手动注册 iPhone UDID。
+          if [ -n "$DEVICE_UDID" ]; then
+            app-store-connect register-devices \
+              --udid="$DEVICE_UDID" --name="${DEVICE_NAME:-iPhone}"
+          fi
+          app-store-connect fetch-signing-files com.vaultly.app \
+            --type IOS_APP_ADHOC --create
+          keychain add-certificates
+          xcode-project use-profiles
+      - name: 构建并签名 IPA
+        script: |
+          flutter build ipa --release \
+            --export-options-plist=$HOME/export_options.plist
+    artifacts:
+      - build/ios/ipa/*.ipa
+
+  ios-unsigned:
+    name: Vaultly iOS → 免签名 IPA（AltStore 免费安装用）
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    environment:
+      flutter: 3.47.9
+      # 本工作流不需要任何苹果账号与环境变量组
+    scripts:
+      - name: 安装依赖
+        script: |
+          flutter packages pub get
+      - name: 构建未签名 IPA
+        script: |
+          flutter build ios --release --no-codesign
+          # 手动打包 Payload → .ipa；-y 保留框架内符号链接，缺了会装不上
+          cd build/ios/iphoneos
+          mkdir -p ../../ipa Payload
+          cp -R Runner.app Payload/Runner.app
+          zip -qry ../../ipa/vaultly-unsigned.ipa Payload
+    artifacts:
+      - build/ios/ipa/*.ipa
