@@ -91,6 +91,10 @@ class SessionController extends Notifier<SessionState> {
       if (!session.hasVault) {
         state = const SessionState(phase: AppPhase.noVault);
       } else {
+        // features/0006：进入锁定相位前预载 vault meta，
+        // 使解锁页首帧即可判定生物识别是否可用（无需先解锁一次）。
+        session.ensureMetaLoaded();
+        ref.invalidate(unlockGateProvider);
         state = const SessionState(phase: AppPhase.locked);
       }
     } on Object catch (e) {
@@ -154,7 +158,9 @@ class SessionController extends Notifier<SessionState> {
     }
   }
 
-  /// 生物识别解锁（ADR 0005：认证绑定 RK 解包，不可用自动回落主密码）。
+  /// 生物识别解锁（ADR 0005：认证绑定 RK 解包）。
+  /// features/0006：用户取消 / 认证失败 / 设备不可用静默回落主密码，
+  /// 不设置错误横幅（用户主动取消不视为异常）。
   Future<bool> unlockWithBiometrics() async {
     final session = _session;
     if (session == null) {
@@ -164,8 +170,8 @@ class SessionController extends Notifier<SessionState> {
       await session.unlockWithBiometrics();
       state = const SessionState(phase: AppPhase.unlocked);
       return true;
-    } on Object catch (e) {
-      state = SessionState(phase: AppPhase.locked, error: e.toString());
+    } on Object catch (_) {
+      state = const SessionState(phase: AppPhase.locked);
       return false;
     }
   }
@@ -174,6 +180,7 @@ class SessionController extends Notifier<SessionState> {
   void lock() {
     _session?.lock();
     ref.read(clipboardServiceProvider).clearNow();
+    ref.invalidate(unlockGateProvider);
     state = const SessionState(phase: AppPhase.locked);
   }
 
@@ -182,6 +189,34 @@ class SessionController extends Notifier<SessionState> {
 
 final sessionProvider =
     NotifierProvider<SessionController, SessionState>(SessionController.new);
+
+/// 锁定页解锁方式门控状态（features/0006）。
+class UnlockGate {
+  const UnlockGate({
+    required this.biometricAvailable,
+    required this.keepAliveExpired,
+  });
+
+  /// 设备当前具备可用的生物识别（指纹 / 人脸，系统级判定）。
+  final bool biometricAvailable;
+
+  /// 主密码 72 小时保活窗口已超期（无记录视为超期）。
+  final bool keepAliveExpired;
+}
+
+/// 锁定页门控状态（features/0006）：是否展示生物识别按钮与自动调起
+/// 由本状态 + `session.meta.biometricEnabled` 共同决定；进入锁定相位时
+/// 由 SessionController 刷新，避免读到上一次锁定周期的过期判定。
+final unlockGateProvider = FutureProvider<UnlockGate>((ref) async {
+  final settings = await ref.watch(settingsProvider.future);
+  await ref.watch(vaultSessionProvider.future);
+  final available =
+      await ref.read(platformGatewayProvider).isBiometricAvailable();
+  return UnlockGate(
+    biometricAvailable: available,
+    keepAliveExpired: settings.masterPasswordKeepAliveExpired,
+  );
+});
 
 /// 当前条目列表过滤条件。
 class FilterController extends Notifier<EntryFilter> {

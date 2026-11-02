@@ -36,26 +36,26 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         children: [
           if (needsBackup)
             Card(
-              color: theme.colorScheme.errorContainer,
+              color: theme.colorScheme.surfaceContainerHighest,
               margin: const EdgeInsets.only(bottom: 8),
               child: ListTile(
                 leading: Icon(
                   Icons.backup_outlined,
-                  color: theme.colorScheme.onErrorContainer,
+                  color: theme.colorScheme.onSurfaceVariant,
                 ),
                 title: Text(
-                  '建议尽快完成加密备份',
-                  style: TextStyle(color: theme.colorScheme.onErrorContainer),
+                  '建议定期导出加密备份',
+                  style: TextStyle(color: theme.colorScheme.onSurface),
                 ),
                 subtitle: Text(
                   settings.lastBackupAt == null
-                      ? '尚未导出过备份。遗忘主密码且无备份时数据不可恢复。'
+                      ? '尚未导出过备份（可选）。遗忘主密码且无备份时数据不可恢复。'
                       : '距上次备份已超过 30 天。',
-                  style: TextStyle(color: theme.colorScheme.onErrorContainer),
+                  style: TextStyle(color: theme.colorScheme.onSurfaceVariant),
                 ),
                 trailing: Icon(
                   Icons.chevron_right,
-                  color: theme.colorScheme.onErrorContainer,
+                  color: theme.colorScheme.onSurfaceVariant,
                 ),
                 onTap: () => _open(context, const BackupExportPage()),
               ),
@@ -79,28 +79,33 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                     ],
                   ),
                   const SizedBox(height: 12),
-                  SegmentedButton<ThemeMode>(
-                    segments: const [
-                      ButtonSegment(
-                        value: ThemeMode.system,
-                        icon: Icon(Icons.brightness_auto_outlined, size: 18),
-                        label: Text('跟随系统'),
-                      ),
-                      ButtonSegment(
-                        value: ThemeMode.light,
-                        icon: Icon(Icons.light_mode_outlined, size: 18),
-                        label: Text('浅色'),
-                      ),
-                      ButtonSegment(
-                        value: ThemeMode.dark,
-                        icon: Icon(Icons.dark_mode_outlined, size: 18),
-                        label: Text('深色'),
-                      ),
-                    ],
-                    selected: {themeMode},
-                    onSelectionChanged: (selection) => ref
-                        .read(themeModeProvider.notifier)
-                        .setMode(selection.first),
+                  // 默认等宽布局下「跟随系统」段的图标+强制内边距+文字超出均分宽度会折行，
+                  // 套 FittedBox 让分段先按内容自适应、再整体等比缩放回可用宽度，永不折行。
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: SegmentedButton<ThemeMode>(
+                      segments: const [
+                        ButtonSegment(
+                          value: ThemeMode.system,
+                          icon: Icon(Icons.brightness_auto_outlined, size: 18),
+                          label: Text('跟随系统'),
+                        ),
+                        ButtonSegment(
+                          value: ThemeMode.light,
+                          icon: Icon(Icons.light_mode_outlined, size: 18),
+                          label: Text('浅色'),
+                        ),
+                        ButtonSegment(
+                          value: ThemeMode.dark,
+                          icon: Icon(Icons.dark_mode_outlined, size: 18),
+                          label: Text('深色'),
+                        ),
+                      ],
+                      selected: {themeMode},
+                      onSelectionChanged: (selection) => ref
+                          .read(themeModeProvider.notifier)
+                          .setMode(selection.first),
+                    ),
                   ),
                   const SizedBox(height: 8),
                 ],
@@ -245,7 +250,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   }
 
   Future<void> _open(BuildContext context, Widget page) async {
-    await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
+    await Navigator.of(context)
+        .push(MaterialPageRoute<void>(builder: (_) => page));
     if (mounted) {
       setState(() {});
     }
@@ -264,9 +270,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       }
     } on Object catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('操作失败：$e')),
-        );
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('操作失败：$e')));
       }
       return;
     }
@@ -315,12 +320,16 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     final error = validatePasswordInput(password, confirmController.text);
     if (error != null) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error)));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error)));
       }
       return;
     }
     try {
-      await ref.read(vaultSessionProvider).value!.changeMasterPassword(password);
+      await ref
+          .read(vaultSessionProvider)
+          .value!
+          .changeMasterPassword(password);
       if (context.mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(const SnackBar(content: Text('主密码已更新')));
@@ -346,9 +355,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           for (final minutes in const [1, 5, 10, 0])
             SimpleDialogOption(
               onPressed: () => Navigator.pop(context, minutes),
-              child: Text(
-                minutes <= 0 ? '切后台立即锁定' : '$minutes 分钟',
-              ),
+              child: Text(minutes <= 0 ? '切后台立即锁定' : '$minutes 分钟'),
             ),
         ],
       ),

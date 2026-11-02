@@ -59,7 +59,9 @@ class KeyWrapper {
     return _unwrapDek(wrap, Uint8List.fromList(rk), '生物识别密钥无效');
   }
 
-  /// 生成随机 RK 并新增 DEK 的生物识别包装记录（DEK 由调用方传入，仅在内存）。
+  /// 生成随机 RK 并写入 DEK 的生物识别包装记录（DEK 由调用方传入，仅在内存）。
+  /// 已存在生物识别包装记录时做替换（幂等启用）：重复启用不留多条记录，
+  /// 避免解锁时取到与安全存储中 RK 不对应的旧记录（features/0006）。
   Future<(VaultMeta, Uint8List)> enableBiometric(
     VaultMeta meta,
     List<int> dek,
@@ -74,7 +76,11 @@ class KeyWrapper {
       mac: box.mac,
       kdfParams: null,
     );
-    return (meta.withWrap(wrap), rk);
+    final hasExisting = meta.wrapOfKind(KeyWrapKind.biometric) != null;
+    final next = hasExisting
+        ? meta.replaceWrap(KeyWrapKind.biometric, wrap)
+        : meta.withWrap(wrap);
+    return (next, rk);
   }
 
   /// 关闭生物识别：移除 RK 包装记录。

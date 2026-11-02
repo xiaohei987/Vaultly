@@ -212,8 +212,9 @@ class _EntryEditPageState extends ConsumerState<EntryEditPage> {
     }
   }
 
-  /// 扫码导入（features/0004）：原生扫描页返回二维码文本后走与粘贴
-  /// 相同的解析校验链路；用户取消（返回 null）不做任何改动。
+  /// 扫码导入（features/0004 / 0005 分流）：原生扫描页返回二维码文本后，
+  /// `vlyx://` 全账号导出码已在共享层就地进入导入流程；其余文本（TOTP）
+  /// 走与粘贴相同的解析校验链路；用户取消（返回 null）不做任何改动。
   /// 扫码进行中忽略重复触发，避免原生结果槽位被二次调用覆盖。
   Future<void> _scanTotp() async {
     if (_scanning) {
@@ -221,7 +222,7 @@ class _EntryEditPageState extends ConsumerState<EntryEditPage> {
     }
     _scanning = true;
     try {
-      final text = await scanTotpText(context, ref);
+      final text = await scanQrText(context, ref);
       if (text == null || !mounted) {
         return;
       }
@@ -396,20 +397,27 @@ class _EntryEditPageState extends ConsumerState<EntryEditPage> {
                     ),
                     if (_totpController.text.isNotEmpty) ...[
                       const SizedBox(height: 12),
+                      // 系统大字体下三列宽度不足以容纳「值 + 下拉箭头」的
+                      // 固有宽度，isExpanded + FittedBox 让内容受约束缩放，
+                      // 避免 RenderFlex 横向溢出告警。
                       Row(
                         children: [
                           Expanded(
                             child: DropdownButtonFormField<TotpAlgorithm>(
                               initialValue: _totpAlgorithm,
+                              isExpanded: true,
                               decoration: const InputDecoration(
-                                labelText: 'TOTP 算法',
+                                labelText: '算法',
                                 isDense: true,
                               ),
                               items: TotpAlgorithm.values
                                   .map(
                                     (a) => DropdownMenuItem(
                                       value: a,
-                                      child: Text(a.name.toUpperCase()),
+                                      child: FittedBox(
+                                        fit: BoxFit.scaleDown,
+                                        child: Text(a.name.toUpperCase()),
+                                      ),
                                     ),
                                   )
                                   .toList(),
@@ -422,6 +430,7 @@ class _EntryEditPageState extends ConsumerState<EntryEditPage> {
                           Expanded(
                             child: DropdownButtonFormField<int>(
                               initialValue: _totpDigits,
+                              isExpanded: true,
                               decoration: const InputDecoration(
                                 labelText: '位数',
                                 isDense: true,
@@ -430,7 +439,10 @@ class _EntryEditPageState extends ConsumerState<EntryEditPage> {
                                   .map(
                                     (d) => DropdownMenuItem(
                                       value: d,
-                                      child: Text('$d 位'),
+                                      child: FittedBox(
+                                        fit: BoxFit.scaleDown,
+                                        child: Text('$d 位'),
+                                      ),
                                     ),
                                   )
                                   .toList(),
@@ -442,15 +454,19 @@ class _EntryEditPageState extends ConsumerState<EntryEditPage> {
                           Expanded(
                             child: DropdownButtonFormField<int>(
                               initialValue: _totpPeriod,
+                              isExpanded: true,
                               decoration: const InputDecoration(
-                                labelText: '周期（秒）',
+                                labelText: '周期',
                                 isDense: true,
                               ),
                               items: const [30, 60]
                                   .map(
                                     (p) => DropdownMenuItem(
                                       value: p,
-                                      child: Text('$p 秒'),
+                                      child: FittedBox(
+                                        fit: BoxFit.scaleDown,
+                                        child: Text('$p 秒'),
+                                      ),
                                     ),
                                   )
                                   .toList(),

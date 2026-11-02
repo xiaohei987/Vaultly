@@ -1,0 +1,14 @@
+{
+  "schemaVersion": "mimosa-hook-status/v1",
+  "recordedAt": "2026-11-02T13:45:29.685Z",
+  "sessionId": "session_270371c7d6a7925b4c4db5f24c76d6ac",
+  "event": "PostToolUse",
+  "toolName": "Edit",
+  "file": "docs/spec/features/0006-生物识别解锁前置与主密码保活.md",
+  "outcome": "clear",
+  "coverage": "complete",
+  "findingCount": 0,
+  "durationMs": 6,
+  "hostState": "hook_complete",
+  "reportHint": ".mimosa/reports/"
+}

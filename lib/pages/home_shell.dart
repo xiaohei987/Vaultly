@@ -19,15 +19,16 @@ class _HomeShellState extends ConsumerState<HomeShell> {
   int _index = 0;
   bool _scanning = false;
 
-  /// 底部「扫码」：识别成功后进入新增条目页并预填 TOTP；
-  /// 取消 / 失败停留在当前页。进行中忽略重复触发。
+  /// 底部「扫码」：识别成功后分流（features/0005）——全账号导出码就地
+  /// 进入导入流程；其余文本进入新增条目页预填 TOTP。取消 / 失败停留在
+  /// 当前页。进行中忽略重复触发。
   Future<void> _scanToNewEntry() async {
     if (_scanning) {
       return;
     }
     _scanning = true;
     try {
-      final text = await scanTotpText(context, ref);
+      final text = await scanQrText(context, ref);
       if (text == null || !mounted) {
         return;
       }
@@ -53,7 +54,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
             _scanToNewEntry();
             return;
           }
-          setState(() => _index = i == 2 ? 1 : i);
+          setState(() => _index = i);
         },
         destinations: const [
           NavigationDestination(

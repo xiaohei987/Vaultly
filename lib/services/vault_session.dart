@@ -60,6 +60,24 @@ class VaultSession {
     _meta = meta;
     _repository = _repositoryFactory(store);
     _repository!.dek = Uint8List.fromList(dek);
+    // features/0006：建库即完成首次主密码验证，起算 72 小时保活窗口。
+    await settings.markMasterPasswordVerified();
+    // features/0006：设备具备可用生物识别时建库即默认启用（opt-out 优先）。
+    await _autoEnableBiometricsIfEligible();
+  }
+
+  /// 预加载库元数据（不解锁）：使锁定页首帧即可判定生物识别是否可用
+  /// （features/0006 双通道解锁前置）。库不存在或元数据损坏时静默忽略，
+  /// 后续解锁尝试仍会显式报错。
+  void ensureMetaLoaded() {
+    if (_meta != null) {
+      return;
+    }
+    try {
+      _meta = VaultMeta.loadFromFile(_metaFile);
+    } on Object catch (_) {
+      _meta = null;
+    }
   }
 
   /// 主密码解锁。错误抛 [WrongMasterPasswordException]。
@@ -67,11 +85,19 @@ class VaultSession {
     final meta = _loadMeta();
     final dek = await _keyWrapper.unwrapWithPassword(meta, password);
     await _openWithDek(meta, dek);
+    // features/0006：主密码验证成功重置保活计时。
+    await settings.markMasterPasswordVerified();
+    // features/0006：存量库在主密码解锁成功后自动补启（opt-out 优先）。
+    await _autoEnableBiometricsIfEligible();
   }
 
   /// 生物识别解锁：认证 → 读 RK → 解包 DEK（ADR 0005）。
+  /// 主密码保活窗口已超期时拒绝（features/0006），先走主密码通道。
   Future<void> unlockWithBiometrics() async {
     final meta = _loadMeta();
+    if (settings.masterPasswordKeepAliveExpired) {
+      throw const KeyWrapException('为防止忘记主密码，请先输入主密码解锁一次');
+    }
     if (!meta.biometricEnabled) {
       throw const KeyWrapException('生物识别未开启');
     }
@@ -133,6 +159,7 @@ class VaultSession {
   }
 
   /// 开启生物识别：生成 RK → 平台安全存储 → 追加 RK 包装记录。
+  /// 手动开启视为解除显式关闭状态（features/0006 opt-out）。
   Future<void> enableBiometrics() async {
     final repo = _repository;
     final meta = _meta;
@@ -148,10 +175,12 @@ class VaultSession {
     newMeta.saveToFile(_metaFile);
     _meta = newMeta;
     settings.biometricEnabled = true;
+    settings.biometricOptOut = false;
     await settings.save();
   }
 
   /// 关闭生物识别：删除 RK 及其包装记录（ADR 0004/0005）。
+  /// 同时记录显式关闭状态，此后不再随可用性检测自动重开（features/0006）。
   Future<void> disableBiometrics() async {
     final meta = _meta;
     if (meta == null) {
@@ -162,6 +191,7 @@ class VaultSession {
     newMeta.saveToFile(_metaFile);
     _meta = newMeta;
     settings.biometricEnabled = false;
+    settings.biometricOptOut = true;
     await settings.save();
   }
 
@@ -179,6 +209,26 @@ class VaultSession {
     final newMeta = await _keyWrapper.changeMasterPassword(meta, dek, newPassword);
     newMeta.saveToFile(_metaFile);
     _meta = newMeta;
+    // features/0006：换主密码视作一次主密码验证成功，重置保活计时。
+    await settings.markMasterPasswordVerified();
+  }
+
+  /// 按需自动启用生物识别（features/0006）：库未启用、用户未显式关闭、
+  /// 设备具备可用生物识别三者同时满足才启用。任何失败静默忽略——
+  /// 生物识别属便捷通道，不阻塞建库 / 解锁主流程。
+  Future<void> _autoEnableBiometricsIfEligible() async {
+    final meta = _meta;
+    if (meta == null || meta.biometricEnabled || settings.biometricOptOut) {
+      return;
+    }
+    if (!await platform.isBiometricAvailable()) {
+      return;
+    }
+    try {
+      await enableBiometrics();
+    } on Object catch (_) {
+      // 自动启用失败不影响主流程，用户仍可在设置页手动开启。
+    }
   }
 
   VaultMeta _loadMeta() {

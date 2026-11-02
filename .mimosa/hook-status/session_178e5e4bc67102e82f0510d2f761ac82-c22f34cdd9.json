@@ -1,0 +1,14 @@
+{
+  "schemaVersion": "mimosa-hook-status/v1",
+  "recordedAt": "2026-11-02T10:09:16.704Z",
+  "sessionId": "session_178e5e4bc67102e82f0510d2f761ac82",
+  "event": "PostToolUse",
+  "toolName": "Edit",
+  "file": "lib/pages/entry/entry_edit_page.dart",
+  "outcome": "clear",
+  "coverage": "complete",
+  "findingCount": 0,
+  "durationMs": 8,
+  "hostState": "hook_complete",
+  "reportHint": ".mimosa/reports/"
+}

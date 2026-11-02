@@ -1,11 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../services/qr_export_service.dart';
 import '../state/providers.dart';
 import '../widgets/empty_state.dart';
 import '../widgets/entry_tile.dart';
+import '../widgets/password_prompt_dialog.dart';
 import 'entry/entry_detail_page.dart';
 import 'entry/entry_edit_page.dart';
+import 'qr/qr_export_page.dart';
 import 'trash_page.dart';
 
 /// 条目列表：搜索、分类/标签/收藏筛选、收藏置顶、回收站入口。
@@ -44,6 +47,11 @@ class _EntriesPageState extends ConsumerState<EntriesPage> {
         return Scaffold(
           appBar: AppBar(
             title: filter.trash ? const Text('回收站') : const Text('Vaultly'),
+            leading: IconButton(
+              icon: const Icon(Icons.qr_code_2),
+              tooltip: '二维码导出',
+              onPressed: _startQrExport,
+            ),
             actions: [
               IconButton(
                 icon: const Icon(Icons.delete_outline),
@@ -142,6 +150,60 @@ class _EntriesPageState extends ConsumerState<EntriesPage> {
           ),
         );
       },
+    );
+  }
+
+  /// 二维码导出（features/0005）：主密码确认（verifyMasterPassword，同
+  /// features/0002 敏感操作惯例）→ 建立导出会话（Argon2id 派生，弹层
+  /// busy 呈现）→ 容量预检 → 进入全屏展示页。会话生命周期由展示页管理。
+  Future<void> _startQrExport() async {
+    final session = ref.read(vaultSessionProvider).value;
+    final repo = session?.repository;
+    if (session == null || repo == null || !repo.isUnlocked) {
+      return;
+    }
+    if (repo.filteredEntries(const EntryFilter()).isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('暂无可导出的账号条目')),
+      );
+      return;
+    }
+    final exportSession = QrExportSession();
+    final password = await PasswordPromptDialog.show(
+      context,
+      title: '输入主密码以生成二维码',
+      submitLabel: '生成二维码',
+      hint: '将把全部账号（含密码与 TOTP）加密编码为一张二维码，'
+          '供另一台设备扫码导入。',
+      onSubmit: (pw) async {
+        final verified = await session.verifyMasterPassword(pw);
+        if (!verified) {
+          return '主密码错误';
+        }
+        await exportSession.establish(pw);
+        try {
+          await exportSession.buildUri(repo.filteredEntries(const EntryFilter()));
+        } on QrExportCapacityException {
+          exportSession.destroy();
+          return '账号数据超出单码容量，请使用备份文件导出'
+              '（设置 → 导出加密备份）';
+        }
+        return null;
+      },
+    );
+    if (password == null) {
+      // 取消或校验失败：销毁可能已建立的会话派生值。
+      exportSession.destroy();
+      return;
+    }
+    if (!mounted) {
+      exportSession.destroy();
+      return;
+    }
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => QrExportPage(session: exportSession),
+      ),
     );
   }
 
