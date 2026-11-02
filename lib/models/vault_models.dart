@@ -167,7 +167,8 @@ class PasswordHistoryItem {
   }
 }
 
-/// 分类。预置分类（builtIn）不可删除：Apple / Google / ChatGPT / 导入。
+/// 分类。预置分类（builtIn）为「账号类型」（AI 助手 / 社交媒体 / …，见
+/// [BuiltInCategories]），不可删除；用户自建分类可删除。
 class Category {
   const Category({
     required this.id,
@@ -180,6 +181,15 @@ class Category {
   final String name;
   final int sortOrder;
   final bool builtIn;
+
+  Category copyWith({String? name, int? sortOrder, bool? builtIn}) {
+    return Category(
+      id: id,
+      name: name ?? this.name,
+      sortOrder: sortOrder ?? this.sortOrder,
+      builtIn: builtIn ?? this.builtIn,
+    );
+  }
 
   Map<String, Object?> toJson() => {
         'id': id,
@@ -212,9 +222,28 @@ class Tag {
   }
 }
 
-/// 预置分类名（interfaces/0001：Apple、Google、ChatGPT、导入）。
+/// 预置分类名（interfaces/0001）：账号「类型」体系 + 导入。
+///
+/// 历史版本曾以品牌（Apple / Google / ChatGPT）作为预置分类；自本版本起
+/// 预置分类改为类型，旧品牌分类在库加载时自动降级为普通分类（可删除），
+/// 见 `ensureBuiltInCategories`。品牌本身由条目 `icon` 字段引用
+/// `BrandCatalog`（lib/core/brands.dart），与分类解耦。
 class BuiltInCategories {
-  static const List<String> names = ['Apple', 'Google', 'ChatGPT', '导入'];
+  static const List<String> names = [
+    'AI 助手',
+    '社交媒体',
+    '邮箱',
+    '购物',
+    '支付金融',
+    '游戏',
+    '影音娱乐',
+    '云存储',
+    '开发工具',
+    '运营商',
+    '生活服务',
+    '其他',
+    '导入',
+  ];
   static const String importCategoryName = '导入';
 }
 

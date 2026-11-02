@@ -1,3 +1,4 @@
+import AVFoundation
 import Flutter
 import UIKit
 import LocalAuthentication
@@ -9,6 +10,9 @@ import LocalAuthentication
 ///   + kSecAttrAccessControl(biometryCurrentSet)，读取需通过一次认证。
 /// - authenticate：LAContext evaluatePolicy。
 /// - pickFile/saveFile/shareFile：UIDocumentPicker / UIActivityViewController。
+/// - scanQrCode：全屏扫码页（ScannerViewController，AVCaptureMetadataOutput
+///   解码 QR，features/0004）。
+/// - openAppSettings：系统应用设置页（相机权限被拒后的引导入口）。
 ///
 /// 注意：iOS 侧代码在本开发环境（Windows）无法构建运行验证，
 /// 需在 macOS 上完成编译与真机验证；实现与 Android 语义对齐。
@@ -105,6 +109,10 @@ import LocalAuthentication
       }
       shareFile(fileName: fileName, data: data)
       result(true)
+    case "scanQrCode":
+      scanQrCode(result: result)
+    case "openAppSettings":
+      openAppSettings(result: result)
     default:
       result(FlutterMethodNotImplemented)
     }
@@ -172,10 +180,11 @@ import LocalAuthentication
 
   // ---- 文件 ----
 
-  private var pendingResult: FlutterResult?
+  // 通道回调按 method 分槽，消除并发调用重入隐患（interfaces/0002 已知差距 3）。
+  private var pendingResults: [String: FlutterResult] = [:]
 
   private func pickFile(result: @escaping FlutterResult) {
-    pendingResult = result
+    pendingResults["pickFile"] = result
     let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.data], asCopy: true)
     picker.delegate = self
     window?.rootViewController?.present(picker, animated: true)
@@ -184,7 +193,7 @@ import LocalAuthentication
   private func saveFile(fileName: String, data: Data, result: @escaping FlutterResult) {
     let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(fileName)
     try? data.write(to: tmp)
-    pendingResult = result
+    pendingResults["saveFile"] = result
     let picker = UIDocumentPickerViewController(forExporting: [tmp], asCopy: true)
     picker.delegate = self
     window?.rootViewController?.present(picker, animated: true)
@@ -196,12 +205,65 @@ import LocalAuthentication
     let activity = UIActivityViewController(activityItems: [tmp], applicationActivities: nil)
     window?.rootViewController?.present(activity, animated: true)
   }
+
+  // ---- 扫码（features/0004 / ADR 0008）----
+
+  private func scanQrCode(result: @escaping FlutterResult) {
+    switch AVCaptureDevice.authorizationStatus(for: .video) {
+    case .authorized:
+      presentScanner(result: result)
+    case .notDetermined:
+      // 首次扫码触发系统权限弹窗（features/0004）
+      AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
+        DispatchQueue.main.async {
+          guard let self = self else { return }
+          if granted {
+            self.presentScanner(result: result)
+          } else {
+            result(FlutterError(
+              code: "camera_permission_denied",
+              message: "相机权限被拒绝",
+              details: nil))
+          }
+        }
+      }
+    default:
+      // .denied / .restricted：权限被拒或相机不可用，统一按权限拒绝处理
+      result(FlutterError(
+        code: "camera_permission_denied",
+        message: "相机权限被拒绝",
+        details: nil))
+    }
+  }
+
+  private func presentScanner(result: @escaping FlutterResult) {
+    guard let root = window?.rootViewController else {
+      result(FlutterError(code: "scan_failed", message: "无法打开扫描页", details: nil))
+      return
+    }
+    let scanner = ScannerViewController(
+      onResult: { text in result(text) },
+      onFailure: {
+        result(FlutterError(code: "scan_failed", message: "相机初始化失败", details: nil))
+      })
+    root.present(scanner, animated: true)
+  }
+
+  private func openAppSettings(result: @escaping FlutterResult) {
+    guard let url = URL(string: UIApplication.openSettingsURLString) else {
+      result(false)
+      return
+    }
+    UIApplication.shared.open(url)
+    result(true)
+  }
 }
 
 extension AppDelegate: UIDocumentPickerDelegate {
   func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-    guard let result = pendingResult else { return }
-    pendingResult = nil
+    guard let key = pendingDocumentKey(controller),
+          let result = pendingResults[key] else { return }
+    pendingResults.removeValue(forKey: key)
     if controller.allowsMultipleSelection == false,
        controller.documentPickerMode == .open {
       // 选择文件：读取内容返回
@@ -219,12 +281,178 @@ extension AppDelegate: UIDocumentPickerDelegate {
   }
 
   func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-    guard let result = pendingResult else { return }
-    pendingResult = nil
+    guard let key = pendingDocumentKey(controller),
+          let result = pendingResults[key] else { return }
+    pendingResults.removeValue(forKey: key)
     if controller.documentPickerMode == .open {
       result(nil)
     } else {
       result(false)
     }
+  }
+
+  private func pendingDocumentKey(_ controller: UIDocumentPickerViewController) -> String? {
+    controller.documentPickerMode == .open ? "pickFile" : "saveFile"
+  }
+}
+
+/// 全屏二维码扫描页（features/0004）：AVCaptureSession +
+/// AVCaptureMetadataOutput（objectTypes 限 QR）解码；
+/// 识别成功回调文本并自动关闭；关闭按钮 / 系统手势回调 nil；相机不可用回调 onFailure。
+class ScannerViewController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
+  private let onResult: (String?) -> Void
+  private let onFailure: () -> Void
+  private let session = AVCaptureSession()
+  private var previewLayer: AVCaptureVideoPreviewLayer?
+  private var finished = false
+
+  init(onResult: @escaping (String?) -> Void, onFailure: @escaping () -> Void) {
+    self.onResult = onResult
+    self.onFailure = onFailure
+    super.init(nibName: nil, bundle: nil)
+    modalPresentationStyle = .fullScreen
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) is not supported")
+  }
+
+  override func viewDidLoad() {
+    super.viewDidLoad()
+    view.backgroundColor = .black
+
+    guard
+      let device = AVCaptureDevice.default(
+        .builtInWideAngleCamera, for: .video, position: .back),
+      let input = try? AVCaptureDeviceInput(device: device),
+      session.canAddInput(input)
+    else {
+      finishAfterFailure()
+      return
+    }
+    session.addInput(input)
+
+    let output = AVCaptureMetadataOutput()
+    guard session.canAddOutput(output) else {
+      finishAfterFailure()
+      return
+    }
+    session.addOutput(output)
+    output.setMetadataObjectsDelegate(self, queue: .main)
+    output.metadataObjectTypes = [.qr]
+
+    let layer = AVCaptureVideoPreviewLayer(session: session)
+    layer.videoGravity = .resizeAspectFill
+    layer.frame = view.bounds
+    view.layer.addSublayer(layer)
+    previewLayer = layer
+    addViewfinderOverlay()
+
+    let tip = UILabel()
+    tip.text = "将二维码对准取景框"
+    tip.textColor = .white
+    tip.textAlignment = .center
+    tip.font = .systemFont(ofSize: 16)
+    tip.translatesAutoresizingMaskIntoConstraints = false
+    view.addSubview(tip)
+    let close = UIButton(type: .system)
+    close.setTitle("✕ 关闭", for: .normal)
+    close.setTitleColor(.white, for: .normal)
+    close.titleLabel?.font = .systemFont(ofSize: 16)
+    close.accessibilityLabel = "关闭扫描页"
+    close.translatesAutoresizingMaskIntoConstraints = false
+    view.addSubview(close)
+    NSLayoutConstraint.activate([
+      close.topAnchor.constraint(
+        equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
+      close.leadingAnchor.constraint(
+        equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
+      tip.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+      tip.bottomAnchor.constraint(
+        equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -48),
+    ])
+    close.addTarget(self, action: #selector(closeTapped), for: .touchUpInside)
+  }
+
+  override func viewDidLayoutSubviews() {
+    super.viewDidLayoutSubviews()
+    previewLayer?.frame = view.bounds
+  }
+
+  override func viewWillAppear(_ animated: Bool) {
+    super.viewWillAppear(animated)
+    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+      self?.session.startRunning()
+    }
+  }
+
+  override func viewDidDisappear(_ animated: Bool) {
+    super.viewDidDisappear(animated)
+    session.stopRunning()
+  }
+
+  override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .portrait }
+  override var prefersStatusBarHidden: Bool { true }
+
+  func metadataOutput(
+    _ output: AVCaptureMetadataOutput,
+    didOutput metadataObjects: [AVMetadataObject],
+    from connection: AVCaptureConnection
+  ) {
+    guard !finished,
+          let text = metadataObjects
+            .compactMap({ $0 as? AVMetadataMachineReadableCodeObject })
+            .first(where: { $0.type == .qr })?
+            .stringValue,
+          !text.isEmpty
+    else { return }
+    finish(with: text)
+  }
+
+  @objc private func closeTapped() {
+    finish(with: nil)
+  }
+
+  private func finish(with text: String?) {
+    guard !finished else { return }
+    finished = true
+    session.stopRunning()
+    dismiss(animated: true) { [onResult] in
+      onResult(text)
+    }
+  }
+
+  private func finishAfterFailure() {
+    guard !finished else { return }
+    finished = true
+    onFailure()
+    // viewDidLoad 阶段 presentation 尚未完成，延迟一拍再关闭，避免 dismiss 失效
+    DispatchQueue.main.async { [weak self] in
+      self?.dismiss(animated: true)
+    }
+  }
+
+  /// 取景框遮罩：四周半透明黑色挖出中间白色圆角框（视觉细节为实现期小决策，ADR 0008）。
+  private func addViewfinderOverlay() {
+    let side = min(view.bounds.width, view.bounds.height) * 0.66
+    let rect = CGRect(
+      x: (view.bounds.width - side) / 2,
+      y: (view.bounds.height - side) / 2,
+      width: side, height: side)
+    let framePath = UIBezierPath(roundedRect: rect, cornerRadius: 16)
+    let maskPath = UIBezierPath(rect: view.bounds)
+    maskPath.append(framePath.reversing())
+    let mask = CAShapeLayer()
+    mask.path = maskPath.cgPath
+    mask.fillRule = .evenOdd
+    mask.fillColor = UIColor.black.withAlphaComponent(0.6).cgColor
+    view.layer.addSublayer(mask)
+    let border = CAShapeLayer()
+    border.path = framePath.cgPath
+    border.fillColor = UIColor.clear.cgColor
+    border.strokeColor = UIColor.white.cgColor
+    border.lineWidth = 3
+    view.layer.addSublayer(border)
   }
 }

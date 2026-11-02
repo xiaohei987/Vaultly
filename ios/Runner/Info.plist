@@ -26,6 +26,8 @@
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>扫描二维码以导入 TOTP 密钥（相机画面仅在本机识别，不会存储或上传）</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>使用 Face ID / Touch ID 解锁 Vaultly 账号库（可在设置中关闭，主密码始终可用）</string>
 	<key>UIApplicationSceneManifest</key>

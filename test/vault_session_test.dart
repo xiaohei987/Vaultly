@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:vaultly/models/vault_models.dart';
 import 'package:vaultly/services/crypto/kdf.dart';
 import 'package:vaultly/services/crypto/key_wrapper.dart';
 import 'package:vaultly/services/platform/platform_channels.dart';
@@ -114,7 +115,7 @@ void main() {
     // 库文件未被改动：预置分类仍完整可读。
     expect(
       session.repository!.snapshot.categories.map((c) => c.name),
-      containsAll(['Apple', 'Google', 'ChatGPT', '导入']),
+      containsAll(BuiltInCategories.names),
     );
   });
 

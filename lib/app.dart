@@ -66,6 +66,7 @@ class _VaultlyAppState extends ConsumerState<VaultlyApp> with WidgetsBindingObse
     final themeMode = ref.watch(themeModeProvider);
     return MaterialApp(
       title: 'Vaultly',
+      debugShowCheckedModeBanner: false,
       navigatorKey: appNavigatorKey,
       theme: VaultlyTheme.light(),
       darkTheme: VaultlyTheme.dark(),

@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:csv/csv.dart' as csv;
 
+import '../core/brands.dart';
 import '../core/ids.dart';
 import '../models/vault_models.dart';
 import 'vault_repository.dart';
@@ -221,6 +222,10 @@ class CsvImportService {
           password: mapped.password,
           totpSecret: mapped.totpSecret,
           note: mapped.note,
+          // 品牌仅视觉标识：按名称 / 账号自动识别，可在编辑页修改。
+          icon: BrandCatalog.suggestSlug(
+            '${mapped.name} ${mapped.account}',
+          ) ?? '',
           createdAt: now,
           updatedAt: now,
         ),

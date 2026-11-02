@@ -7,7 +7,9 @@
 ## 核心特性
 
 - **全库加密**：Argon2id 派生密钥 + AES-256-GCM 加密落盘，主密码不设找回
-- **TOTP 二次验证**：自实现 HMAC + Base32 令牌生成
+- **类型分类**：AI 助手 / 社交媒体 / 邮箱 / 购物 / 游戏等 13 类内置分类，支持自定义
+- **品牌图标**：130+ 常见服务品牌 logo（国内外均衡，含 X/Grok、Google、Microsoft、Steam、Netflix 等海外主流服务），列表 / 详情页离线渲染，支持按名称自动识别
+- **TOTP 二次验证**：自实现 HMAC + Base32 令牌生成，支持扫码录入
 - **生物识别解锁**：通过自建平台通道调用系统 Keystore / Keychain
 - **加密备份**：导出/恢复加密备份文件
 - **CSV 导入**：从常见密码管理器迁移数据
@@ -19,6 +21,7 @@
 | 框架 | Flutter（Dart SDK ^3.13.7） |
 | 状态管理 | flutter_riverpod 3.x，手写 Notifier |
 | 加密 | `cryptography` 包（Argon2id + AES-256-GCM） |
+| 品牌图标 | 内置离线资产 + `flutter_svg` 渲染 |
 | 平台能力 | 自建 MethodChannel，不依赖第三方插件 |
 
 ## 快速开始

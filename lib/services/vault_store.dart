@@ -69,6 +69,11 @@ class VaultStore {
     _state = VaultState.fromJson(
       jsonDecode(utf8.decode(plain)) as Map<String, Object?>,
     );
+    // 旧版本库文件平滑升级：补齐新增预置类型分类、降级退出的旧预置分类，
+    // 有变更立即落盘，保证后续加载不再重复迁移。
+    if (_state!.ensureBuiltInCategories()) {
+      await flush(dek);
+    }
   }
 
   /// 将当前状态加密写盘（原子替换）。
@@ -160,6 +165,44 @@ class VaultState {
       }
     }
     return null;
+  }
+
+  /// 幂等补齐预置类型分类（interfaces/0001）：
+  /// - 缺失的预置分类按当前最大 sortOrder 递增追加（builtIn: true）；
+  /// - 不再属于预置清单的历史预置分类（旧版本的品牌分类）降级为普通
+  ///   分类（builtIn: false），条目引用保持有效，用户可自行删除。
+  ///
+  /// 返回是否有变更，供调用方决定是否落盘；重复调用无副作用。
+  bool ensureBuiltInCategories() {
+    var changed = false;
+    final existingNames = {for (final c in categories) c.name};
+    var nextSort = 0;
+    for (final c in categories) {
+      if (c.sortOrder >= nextSort) {
+        nextSort = c.sortOrder + 1;
+      }
+    }
+    for (final name in BuiltInCategories.names) {
+      if (!existingNames.contains(name)) {
+        final category = Category(
+          id: uuidV4(),
+          name: name,
+          sortOrder: nextSort++,
+          builtIn: true,
+        );
+        categories.add(category);
+        existingNames.add(name);
+        changed = true;
+      }
+    }
+    for (var i = 0; i < categories.length; i++) {
+      final c = categories[i];
+      if (c.builtIn && !BuiltInCategories.names.contains(c.name)) {
+        categories[i] = c.copyWith(builtIn: false);
+        changed = true;
+      }
+    }
+    return changed;
   }
 
   Tag? tagById(String id) {

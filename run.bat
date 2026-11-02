@@ -11,6 +11,15 @@ rem    run.bat --release     - extra args are passed to flutter run
 rem
 rem  Auto device: if no device is connected, starts the Android
 rem  emulator (AVD below, default pixel6) and waits for boot.
+rem  Wireless ADB connections are dropped on every run first, so
+rem  only USB devices or a running emulator count as "existing".
+rem  If a running emulator is found later, flutter run is pinned
+rem  to it with -d so wireless phones that auto-reconnect (mDNS)
+rem  cannot trigger the multi-device selection prompt.
+rem
+rem  NOTE: keep this file ASCII + CRLF. Chinese comments (UTF-8)
+rem  get misparsed by cmd on a GBK console, and LF-only endings
+rem  break batch parsing - both cause bogus "not recognized" errors.
 rem ============================================================
 
 set "AVD_NAME=pixel6"
@@ -47,16 +56,34 @@ if not defined ADB (
 set "EMU="
 if defined SDK_DIR if exist "!SDK_DIR!\emulator\emulator.exe" set "EMU=!SDK_DIR!\emulator\emulator.exe"
 
+rem ---- Drop all wireless ADB connections (incl. stale offline entries) ----
+rem With no arguments this only touches TCP/IP connections, so USB
+rem devices and an already-running emulator window are left alone.
+if defined ADB (
+    "%ADB%" disconnect >nul 2>&1
+)
+
 rem ---- Ensure a device is connected; auto-start emulator if not ----
+rem EMU_SERIAL records the first emulator found (running or started
+rem below) so flutter run can be pinned to it later. Serials that
+rem contain ":" are IP:port wireless devices - ignored here, because
+rem mDNS auto-reconnect can bring them back seconds after the
+rem disconnect above and must not suppress the emulator launch.
 set "DEVICE_READY=0"
+set "EMU_SERIAL="
 if defined ADB (
     for /f "skip=1 tokens=1,2" %%a in ('"%ADB%" devices 2^>nul') do (
-        if "%%b"=="device" set "DEVICE_READY=1"
+        if "%%b"=="device" (
+            echo %%a| findstr /c:":" >nul || (
+                set "DEVICE_READY=1"
+                echo %%a| findstr /b "emulator-" >nul && if not defined EMU_SERIAL set "EMU_SERIAL=%%a"
+            )
+        )
     )
 )
 
 if "!DEVICE_READY!"=="1" (
-    echo [device] existing device detected, skipping emulator launch.
+    echo [device] USB device or running emulator detected, skipping emulator launch.
 ) else if defined EMU (
     echo [device] none found - starting Android emulator "%AVD_NAME%" ...
     echo          ^(first cold boot can take 1-2 minutes; the window that opens is the emulator^)
@@ -88,9 +115,15 @@ if errorlevel 1 (
     exit /b 1
 )
 
+rem Pin flutter run to the emulator when one is known and the caller
+rem did not pass -d as the first argument; a wireless phone that
+rem auto-reconnects mid-run must not trigger device selection.
+set "RUN_DEVICE_ARGS="
+if defined EMU_SERIAL if not "%~1"=="-d" set "RUN_DEVICE_ARGS=-d !EMU_SERIAL!"
+
 echo.
 echo [2/2] flutter run  ^(press r for hot reload, q to quit^)
-call "%FLUTTER%" run %*
+call "%FLUTTER%" run %* !RUN_DEVICE_ARGS!
 set "RC=%ERRORLEVEL%"
 
 echo.
@@ -105,18 +138,41 @@ if not "%RC%"=="0" (
 pause
 exit /b %RC%
 
-rem ---- Subroutine: wait for emulator boot (adb wait-for-device + getprop) ----
+rem ---- Subroutine: wait for the emulator we just started to finish booting ----
+rem All adb calls target the emulator serial explicitly: wireless phones
+rem can auto-reconnect via mDNS at any moment, and a plain "adb shell"
+rem with 2+ devices attached fails with "more than one device" (stderr
+rem suppressed), which used to spin the dots long after boot completed.
+rem TRIES/MAXTRIES budget (BOOT_TIMEOUT_SECS/3 polls) covers both the
+rem wait-for-serial and the wait-for-boot phases together.
 :WAIT_BOOT
-"%ADB%" wait-for-device >nul 2>&1
+set "EMU_SERIAL="
 set /a MAXTRIES=%BOOT_TIMEOUT_SECS% / 3
 set /a TRIES=0
+
+:WAIT_SERIAL
+set /a TRIES+=1
+if !TRIES! GEQ !MAXTRIES! (
+    echo.
+    echo [!] Emulator did not appear in adb within %BOOT_TIMEOUT_SECS%s - continuing anyway.
+    goto :eof
+)
+for /f "skip=1 tokens=1,2" %%a in ('"%ADB%" devices 2^>nul') do (
+    if "%%b"=="device" echo %%a| findstr /b "emulator-" >nul && if not defined EMU_SERIAL set "EMU_SERIAL=%%a"
+)
+if not defined EMU_SERIAL (
+    <nul set /p "=."
+    ping -n 4 127.0.0.1 >nul
+    goto WAIT_SERIAL
+)
+
 :WAIT_LOOP
 set /a TRIES+=1
 set "BOOTED="
-for /f "delims=" %%b in ('"%ADB%" shell getprop sys.boot_completed 2^>nul') do set "BOOTED=%%b"
+for /f "delims=" %%b in ('"%ADB%" -s !EMU_SERIAL! shell getprop sys.boot_completed 2^>nul') do set "BOOTED=%%b"
 if "!BOOTED:~0,1!"=="1" (
     echo.
-    echo [device] emulator boot completed.
+    echo [device] emulator boot completed ^(serial: !EMU_SERIAL!^).
     timeout /t 3 /nobreak >nul 2>&1
     goto :eof
 )

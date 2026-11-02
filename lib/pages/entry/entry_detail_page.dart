@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/brands.dart';
 import '../../models/vault_models.dart';
 import '../../state/providers.dart';
+import '../../widgets/brand_avatar.dart';
 import '../../widgets/copy_helpers.dart';
 import '../../widgets/totp_badge.dart';
 import 'entry_edit_page.dart';
@@ -49,9 +51,28 @@ class _EntryDetailPageState extends ConsumerState<EntryDetailPage> {
         entry.password.isNotEmpty && repo.reuseCount(entry.id, entry.password) > 1;
     final history = repo.historyFor(entry.id);
 
+    final brand = BrandCatalog.bySlug(entry.icon);
     return Scaffold(
       appBar: AppBar(
-        title: Text(entry.name),
+        title: Row(
+          children: [
+            BrandAvatar(
+              brandSlug: entry.icon,
+              fallbackName: entry.name,
+              colorHex: entry.color,
+              size: 32,
+              cornerRadius: 10,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                entry.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
+        ),
         actions: [
           IconButton(
             tooltip: entry.favorite ? '取消收藏' : '收藏',
@@ -87,6 +108,8 @@ class _EntryDetailPageState extends ConsumerState<EntryDetailPage> {
             value: categoryName,
             onCopy: () => copyWithAutoClear(context, categoryName, label: '分类'),
           ),
+          if (brand != null)
+            _Row(label: '品牌', value: brand.name),
           if (entry.account.isNotEmpty)
             _Row(
               label: '账号',

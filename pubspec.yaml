@@ -18,6 +18,8 @@ dependencies:
   cryptography: ^2.9.0
   # CSV 解析（features/0003）
   csv: ^6.0.0
+  # 品牌 logo SVG 渲染（纯 Dart 绘制库，非平台插件）
+  flutter_svg: ^2.0.17
 
 dev_dependencies:
   flutter_test:
@@ -27,3 +29,6 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+
+  assets:
+    - assets/brands/

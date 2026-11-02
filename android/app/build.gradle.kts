@@ -47,6 +47,14 @@ kotlin {
 dependencies {
     // BiometricPrompt / BiometricManager（ADR 0005 安卓侧生物识别，平台通道自研）。
     implementation("androidx.biometric:biometric:1.1.0")
+    // 二维码扫码（ADR 0008 方案 B：CameraX 取帧 + ZXing core 解码）。
+    implementation("androidx.camera:camera-core:1.4.2")
+    implementation("androidx.camera:camera-camera2:1.4.2")
+    implementation("androidx.camera:camera-lifecycle:1.4.2")
+    implementation("androidx.camera:camera-view:1.4.2")
+    implementation("com.google.zxing:core:3.5.3")
+    // 扫码解码链路 JVM 单测（QrDecodeTest）。
+    testImplementation("junit:junit:4.13.2")
 }
 
 flutter {

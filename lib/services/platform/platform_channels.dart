@@ -14,6 +14,8 @@ import 'package:flutter/services.dart';
 /// - pickFile：系统文件选择器（返回文件名与字节，base64）
 /// - saveFile：系统保存对话框并写入用户选择的位置
 /// - shareFile：系统分享面板
+/// - scanQrCode：二维码扫码（原生全屏扫描页，features/0004）
+/// - openAppSettings：打开系统应用设置页（相机权限被拒后的引导入口）
 class PlatformGateway {
   static const MethodChannel _channel = MethodChannel('vaultly/platform');
 
@@ -112,6 +114,21 @@ class PlatformGateway {
             'data': base64Encode(bytes),
           }) ??
           false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  /// 扫描二维码（features/0004）。返回识别文本；用户取消返回 null，
+  /// 与 pickFile 语义对齐。相机权限被拒抛
+  /// PlatformException(code: 'camera_permission_denied')，扫码失败抛
+  /// PlatformException(code: 'scan_failed')。
+  Future<String?> scanQrCode() => _channel.invokeMethod<String>('scanQrCode');
+
+  /// 打开系统的应用设置页（相机权限被拒后引导用户开启）。返回是否成功。
+  Future<bool> openAppSettings() async {
+    try {
+      return await _channel.invokeMethod<bool>('openAppSettings') ?? false;
     } on PlatformException {
       return false;
     }

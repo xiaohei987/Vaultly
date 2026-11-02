@@ -1,20 +1,26 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/brands.dart';
 import '../../core/ids.dart';
 import '../../models/vault_models.dart';
 import '../../services/totp.dart';
 import '../../state/providers.dart';
+import '../../widgets/brand_avatar.dart';
 import '../../widgets/password_generator_dialog.dart';
 import '../../widgets/section_header.dart';
 import '../../widgets/strength_meter.dart';
+import '../../widgets/totp_scan.dart';
 
-/// 条目编辑（新增 / 修改）：分类、名称、账号、密码（生成器）、TOTP、
-/// 备注、标签、收藏、颜色。
+/// 条目编辑（新增 / 修改）：分类、品牌、名称、账号、密码（生成器）、
+/// TOTP（扫码 / 粘贴录入 + 校验）、备注、标签、收藏、颜色。
 class EntryEditPage extends ConsumerStatefulWidget {
-  const EntryEditPage({super.key, this.entryId});
+  const EntryEditPage({super.key, this.entryId, this.initialTotp});
 
   final String? entryId;
+
+  /// 主页底部「扫码」入口直入新增时预填的识别文本（features/0004）。
+  final String? initialTotp;
 
   @override
   ConsumerState<EntryEditPage> createState() => _EntryEditPageState();
@@ -29,13 +35,18 @@ class _EntryEditPageState extends ConsumerState<EntryEditPage> {
   final _noteController = TextEditingController();
 
   String? _categoryId;
+  String _brandSlug = '';
   String? _color;
+  /// 用户手动改过品牌 / 分类后，自动识别不再覆盖对应字段。
+  bool _brandTouched = false;
+  bool _categoryTouched = false;
   bool _favorite = false;
   final Set<String> _tagIds = {};
   TotpAlgorithm _totpAlgorithm = TotpAlgorithm.sha1;
   int _totpDigits = 6;
   int _totpPeriod = 30;
   bool _busy = false;
+  bool _scanning = false;
   String? _totpError;
 
   @override
@@ -68,6 +79,10 @@ class _EntryEditPageState extends ConsumerState<EntryEditPage> {
         _totpController.text = entry.totpSecret;
         _noteController.text = entry.note;
         _categoryId = entry.categoryId;
+        _brandSlug = entry.icon;
+        // 既有条目视为已手动确定，自动识别不覆盖；分类同理不自动改。
+        _brandTouched = entry.icon.isNotEmpty;
+        _categoryTouched = true;
         _color = entry.color;
         _favorite = entry.favorite;
         _tagIds.addAll(entry.tagIds);
@@ -75,7 +90,60 @@ class _EntryEditPageState extends ConsumerState<EntryEditPage> {
         _totpDigits = entry.totpDigits;
         _totpPeriod = entry.totpPeriod;
       });
+    } else if (widget.initialTotp != null) {
+      // 主页扫码直入新增：按粘贴链路解析预填（有效则带入参数并提示）
+      _applyTotpInput(widget.initialTotp!);
     }
+  }
+
+  /// 按名称 / 账号自动识别品牌（仅新增、且用户未手动选过品牌时生效）；
+  /// 类型分类未被手动改过时，跟随品牌所属分组自动带出。
+  void _autoDetect() {
+    if (widget.entryId != null || _brandTouched) {
+      return;
+    }
+    final slug = BrandCatalog.suggestSlug(
+      '${_nameController.text} ${_accountController.text}',
+    );
+    if ((slug ?? '') == _brandSlug) {
+      return;
+    }
+    setState(() {
+      _brandSlug = slug ?? '';
+      if (slug != null && !_categoryTouched) {
+        final group = BrandCatalog.bySlug(slug)!.group;
+        final match = ref
+            .read(vaultSessionProvider)
+            .value
+            ?.repository
+            ?.snapshot
+            .categories
+            .where((c) => c.name == group)
+            .firstOrNull;
+        if (match != null) {
+          _categoryId = match.id;
+        }
+      }
+    });
+  }
+
+  /// 品牌选择：底部弹层按分组展示，支持搜索；返回 null 表示未选择。
+  Future<void> _pickBrand() async {
+    final slug = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (_) => _BrandPickerSheet(
+        selectedSlug: _brandSlug.isEmpty ? null : _brandSlug,
+      ),
+    );
+    if (slug == null) {
+      return;
+    }
+    setState(() {
+      _brandSlug = slug;
+      _brandTouched = true;
+    });
   }
 
   /// 生成随机强密码：弹出可调长度 / 字符集的生成器（features/0001）。
@@ -100,14 +168,20 @@ class _EntryEditPageState extends ConsumerState<EntryEditPage> {
     });
   }
 
-  /// 解析 TOTP 输入：裸 Base32 或 otpauth:// 链接；解析出的
-  /// 算法 / 位数 / 周期一并带入表单（interfaces/0001 totp_* 字段）。
+  /// 既有「校验密钥」按钮入口：解析输入框当前内容。
   void _parseTotp() {
     final input = _totpController.text.trim();
     if (input.isEmpty) {
       setState(() => _totpError = null);
       return;
     }
+    _applyTotpInput(input);
+  }
+
+  /// 解析 TOTP 输入文本并应用到表单：裸 Base32 或 otpauth:// 链接；
+  /// 解析出的算法 / 位数 / 周期一并带入表单（interfaces/0001 totp_* 字段）。
+  /// 解析失败仅更新内联错误，不改动表单已有内容（features/0004）。
+  void _applyTotpInput(String input) {
     try {
       final parsed = TotpService.parsePastedSecret(input);
       setState(() {
@@ -138,6 +212,25 @@ class _EntryEditPageState extends ConsumerState<EntryEditPage> {
     }
   }
 
+  /// 扫码导入（features/0004）：原生扫描页返回二维码文本后走与粘贴
+  /// 相同的解析校验链路；用户取消（返回 null）不做任何改动。
+  /// 扫码进行中忽略重复触发，避免原生结果槽位被二次调用覆盖。
+  Future<void> _scanTotp() async {
+    if (_scanning) {
+      return;
+    }
+    _scanning = true;
+    try {
+      final text = await scanTotpText(context, ref);
+      if (text == null || !mounted) {
+        return;
+      }
+      _applyTotpInput(text);
+    } finally {
+      _scanning = false;
+    }
+  }
+
   Future<void> _save() async {
     final repo = ref.read(vaultSessionProvider).value?.repository;
     if (repo == null || !_formKey.currentState!.validate()) {
@@ -159,6 +252,7 @@ class _EntryEditPageState extends ConsumerState<EntryEditPage> {
         totpDigits: _totpDigits,
         totpPeriod: _totpPeriod,
         note: _noteController.text,
+        icon: _brandSlug,
         color: _color ??
             (existing == null
                 ? EntryPalette.colorFor(_nameController.text.trim())
@@ -219,15 +313,28 @@ class _EntryEditPageState extends ConsumerState<EntryEditPage> {
                             (c) => DropdownMenuItem(value: c.id, child: Text(c.name)),
                           )
                           .toList(),
-                      onChanged: (v) => setState(() => _categoryId = v),
+                      onChanged: (v) => setState(() {
+                        _categoryId = v;
+                        _categoryTouched = true;
+                      }),
                       validator: (v) => v == null ? '请选择分类' : null,
                     ),
                     const SizedBox(height: 16),
                     TextFormField(
                       controller: _nameController,
                       decoration: const InputDecoration(labelText: '名称 *'),
+                      onChanged: (_) => _autoDetect(),
                       validator: (v) =>
                           (v == null || v.trim().isEmpty) ? '名称不能为空' : null,
+                    ),
+                    const SizedBox(height: 16),
+                    _BrandField(
+                      brand: BrandCatalog.bySlug(_brandSlug),
+                      onPick: _pickBrand,
+                      onClear: () => setState(() {
+                        _brandSlug = '';
+                        _brandTouched = true;
+                      }),
                     ),
                     const SizedBox(height: 16),
                     TextFormField(
@@ -235,6 +342,7 @@ class _EntryEditPageState extends ConsumerState<EntryEditPage> {
                       decoration: const InputDecoration(
                         labelText: '账号（用户名 / 手机号 / 邮箱）',
                       ),
+                      onChanged: (_) => _autoDetect(),
                     ),
                   ],
                 ),
@@ -267,12 +375,22 @@ class _EntryEditPageState extends ConsumerState<EntryEditPage> {
                       controller: _totpController,
                       decoration: InputDecoration(
                         labelText: 'TOTP 密钥（Base32 或 otpauth:// 链接）',
-                        helperText: '粘贴后点击右侧按钮校验',
+                        helperText: '粘贴或扫码后点击右侧按钮校验',
                         errorText: _totpError,
-                        suffixIcon: IconButton(
-                          tooltip: '校验密钥',
-                          icon: const Icon(Icons.verified_outlined),
-                          onPressed: _parseTotp,
+                        suffixIcon: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IconButton(
+                              tooltip: '扫码导入',
+                              icon: const Icon(Icons.qr_code_scanner),
+                              onPressed: _scanTotp,
+                            ),
+                            IconButton(
+                              tooltip: '校验密钥',
+                              icon: const Icon(Icons.verified_outlined),
+                              onPressed: _parseTotp,
+                            ),
+                          ],
                         ),
                       ),
                     ),
@@ -398,6 +516,7 @@ class _EntryEditPageState extends ConsumerState<EntryEditPage> {
                     const SizedBox(height: 8),
                     Wrap(
                       spacing: 8,
+                      runSpacing: 8,
                       children: [
                         for (final c in EntryPalette.colors)
                           _ColorSwatch(
@@ -452,6 +571,217 @@ class _EntryEditPageState extends ConsumerState<EntryEditPage> {
     if (mounted) {
       setState(() => _tagIds.add(tag.id));
     }
+  }
+}
+
+/// 品牌选择字段：展示当前品牌（logo + 名称），点按弹出分组选择弹层。
+class _BrandField extends StatelessWidget {
+  const _BrandField({
+    required this.brand,
+    required this.onPick,
+    required this.onClear,
+  });
+
+  final Brand? brand;
+  final VoidCallback onPick;
+  final VoidCallback onClear;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(8),
+      onTap: onPick,
+      child: InputDecorator(
+        decoration: InputDecoration(
+          labelText: '品牌（图标）',
+          suffixIcon: brand == null
+              ? const Icon(Icons.arrow_drop_down)
+              : IconButton(
+                  tooltip: '清除品牌',
+                  icon: const Icon(Icons.close, size: 20),
+                  onPressed: onClear,
+                ),
+        ),
+        child: Row(
+          children: [
+            if (brand != null) ...[
+              BrandAvatar(
+                brandSlug: brand!.slug,
+                fallbackName: brand!.name,
+                colorHex: brand!.color,
+                size: 28,
+                cornerRadius: 8,
+              ),
+              const SizedBox(width: 8),
+              Expanded(child: Text(brand!.name)),
+            ] else
+              Expanded(
+                child: Text(
+                  '自动识别或手动选择',
+                  style: TextStyle(color: Theme.of(context).colorScheme.outline),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 品牌选择弹层：搜索框 + 按类型分组的 logo 网格；顶部提供「不使用品牌」。
+/// 选中返回 slug（不使用品牌返回空串），下滑 / 关闭返回 null。
+class _BrandPickerSheet extends StatefulWidget {
+  const _BrandPickerSheet({required this.selectedSlug});
+
+  final String? selectedSlug;
+
+  @override
+  State<_BrandPickerSheet> createState() => _BrandPickerSheetState();
+}
+
+class _BrandPickerSheetState extends State<_BrandPickerSheet> {
+  String _query = '';
+
+  @override
+  Widget build(BuildContext context) {
+    final q = _query.trim().toLowerCase();
+    return SizedBox(
+      height: MediaQuery.of(context).size.height * 0.75,
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            child: TextField(
+              autofocus: true,
+              decoration: const InputDecoration(
+                prefixIcon: Icon(Icons.search),
+                hintText: '搜索品牌',
+                isDense: true,
+              ),
+              onChanged: (v) => setState(() => _query = v),
+            ),
+          ),
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+              children: [
+                ListTile(
+                  leading: Icon(
+                    Icons.block_outlined,
+                    color: Theme.of(context).colorScheme.outline,
+                  ),
+                  title: const Text('不使用品牌'),
+                  onTap: () => Navigator.pop(context, ''),
+                ),
+                if (q.isEmpty)
+                  for (final group in BrandCatalog.groups) ...[
+                    Padding(
+                      padding: const EdgeInsets.only(top: 12, bottom: 8),
+                      child: Text(
+                        group,
+                        style: Theme.of(context).textTheme.titleSmall,
+                      ),
+                    ),
+                    _brandGrid(BrandCatalog.byGroup(group)),
+                  ]
+                else ...[
+                  const SizedBox(height: 8),
+                  _brandGrid(BrandCatalog.all.where((b) {
+                    return b.name.toLowerCase().contains(q) ||
+                        b.slug.contains(q) ||
+                        b.aliases.any((a) => a.contains(q));
+                  }).toList()),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _brandGrid(List<Brand> brands) {
+    if (brands.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 24),
+        child: Center(
+          child: Text(
+            '未找到匹配的品牌',
+            style: TextStyle(color: Theme.of(context).colorScheme.outline),
+          ),
+        ),
+      );
+    }
+    return GridView.count(
+      crossAxisCount: 4,
+      shrinkWrap: true,
+      physics: const NeverScrollableScrollPhysics(),
+      padding: EdgeInsets.zero,
+      mainAxisSpacing: 12,
+      crossAxisSpacing: 8,
+      childAspectRatio: 0.82,
+      children: [
+        for (final b in brands)
+          _BrandCell(
+            brand: b,
+            selected: b.slug == widget.selectedSlug,
+            onTap: () => Navigator.pop(context, b.slug),
+          ),
+      ],
+    );
+  }
+}
+
+/// 品牌网格单元：品牌色块 logo + 名称，选中描边。
+class _BrandCell extends StatelessWidget {
+  const _BrandCell({
+    required this.brand,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final Brand brand;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final avatar = BrandAvatar(
+      brandSlug: brand.slug,
+      fallbackName: brand.name,
+      colorHex: brand.color,
+      size: 48,
+      cornerRadius: 14,
+    );
+    return InkWell(
+      borderRadius: BorderRadius.circular(14),
+      onTap: onTap,
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          selected
+              ? Container(
+                  padding: const EdgeInsets.all(2),
+                  decoration: BoxDecoration(
+                    border: Border.all(
+                      color: Theme.of(context).colorScheme.primary,
+                      width: 2,
+                    ),
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: avatar,
+                )
+              : avatar,
+          const SizedBox(height: 4),
+          Text(
+            brand.name,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.labelSmall,
+          ),
+        ],
+      ),
+    );
   }
 }
 

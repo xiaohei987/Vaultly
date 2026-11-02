@@ -60,9 +60,82 @@ void main() {
     tmp.deleteSync(recursive: true);
   });
 
-  test('预置分类：Apple / Google / ChatGPT / 导入', () {
+  test('预置分类：账号类型体系 + 导入', () {
     // 新库初始化时由 VaultState.initial 写入；此处直接断言常量契约。
-    expect(BuiltInCategories.names, ['Apple', 'Google', 'ChatGPT', '导入']);
+    expect(BuiltInCategories.names, [
+      'AI 助手',
+      '社交媒体',
+      '邮箱',
+      '购物',
+      '支付金融',
+      '游戏',
+      '影音娱乐',
+      '云存储',
+      '开发工具',
+      '运营商',
+      '生活服务',
+      '其他',
+      '导入',
+    ]);
+  });
+
+  group('预置分类迁移（ensureBuiltInCategories）', () {
+    test('旧版品牌分类库平滑升级：补齐类型、降级旧预置、幂等', () async {
+      // 手工把库状态改写为旧版形状（品牌预置分类 + 引用条目）后落盘。
+      await store.mutate(dek, (s) {
+        s.categories
+          ..clear()
+          ..addAll(const [
+            Category(id: 'cat-a', name: 'Apple', sortOrder: 0, builtIn: true),
+            Category(id: 'cat-g', name: 'Google', sortOrder: 1, builtIn: true),
+            Category(id: 'cat-c', name: 'ChatGPT', sortOrder: 2, builtIn: true),
+            Category(id: 'cat-i', name: '导入', sortOrder: 3, builtIn: true),
+          ]);
+        s.entries.add(const AccountEntry(
+          id: 'e1',
+          categoryId: 'cat-a',
+          name: '旧条目',
+          createdAt: 1,
+          updatedAt: 1,
+        ));
+      });
+
+      // 重新加载：load 内触发迁移。
+      final store2 = VaultStore(file: store.file);
+      await store2.load(dek);
+      final names = store2.state.categories.map((c) => c.name).toSet();
+      expect(names, containsAll(BuiltInCategories.names), reason: '补齐全部类型分类');
+      expect(names, containsAll(['Apple', 'Google', 'ChatGPT']), reason: '旧分类保留');
+      expect(
+        store2.state.categories.firstWhere((c) => c.name == 'Apple').builtIn,
+        isFalse,
+        reason: '退出预置清单的旧分类降级为可删除',
+      );
+      expect(
+        store2.state.categories.firstWhere((c) => c.name == '导入').builtIn,
+        isTrue,
+      );
+      // 条目引用的分类仍可解析。
+      expect(store2.state.categoryById('cat-a'), isNotNull);
+
+      // 幂等：再次加载分类数量不变。
+      final store3 = VaultStore(file: store.file);
+      await store3.load(dek);
+      expect(store3.state.categories.length, store2.state.categories.length);
+      expect(
+        store3.state.categories.map((c) => c.builtIn),
+        contains(isFalse),
+      );
+    });
+
+    test('VaultState.initial 含全部预置类型且 builtIn 为真', () {
+      final state = VaultState.initial();
+      expect(
+        state.categories.map((c) => c.name),
+        BuiltInCategories.names,
+      );
+      expect(state.categories.every((c) => c.builtIn), isTrue);
+    });
   });
 
   test('新增→查看→编辑，修改密码自动写入历史并裁剪到 3 条', () async {

@@ -1,0 +1,14 @@
+{
+  "schemaVersion": "mimosa-hook-status/v1",
+  "recordedAt": "2026-11-01T16:35:10.759Z",
+  "sessionId": "session_9465ebb431e270a773690f2629399f58",
+  "event": "PostToolUse",
+  "toolName": "Write",
+  "file": "C:/Users/xiaohei/AppData/Local/Temp/vaultly_wait_test.bat",
+  "outcome": "clear",
+  "coverage": "complete",
+  "findingCount": 0,
+  "durationMs": 10,
+  "hostState": "hook_complete",
+  "reportHint": ".mimosa/reports/"
+}

@@ -35,7 +35,7 @@ void main() {
     final tag = Tag(id: 'tag-1', name: '常用');
     final entry = AccountEntry(
       id: uuidV4(),
-      categoryId: 'cat-Google',
+      categoryId: 'cat-邮箱',
       name: 'Gmail 主账号',
       account: 'me@example.com',
       password: 'P@ssw0rd-GENERATED',
@@ -49,7 +49,7 @@ void main() {
     // 回收站中的条目也随备份导出。
     final trashed = AccountEntry(
       id: uuidV4(),
-      categoryId: 'cat-Apple',
+      categoryId: 'cat-其他',
       name: '已删除条目',
       password: 'trashed-pw',
       createdAt: now,
@@ -102,7 +102,7 @@ void main() {
     expect(restoredState.tags.single.name, '常用');
     expect(e.tagIds, hasLength(1));
     expect(restoredState.categories.map((c) => c.name),
-        containsAll(['Apple', 'Google', 'ChatGPT', '导入']));
+        containsAll(BuiltInCategories.names));
     expect(restoredState.passwordHistory.single.password, 'old-password');
     // 回收站条目恢复后仍在回收站。
     final trashed = restoredState.entries.last;
@@ -170,7 +170,7 @@ void main() {
       history: state.passwordHistory,
     );
     final entry = snapshot.entries.first;
-    expect(entry.category, 'Google');
+    expect(entry.category, '邮箱');
     expect(entry.tags, ['常用']);
     expect(entry.totp!.secret, 'JBSWY3DPEHPK3PXP');
     expect(entry.totp!.digits, 6);
@@ -224,6 +224,15 @@ void main() {
     expect(entries.single.name, 'Gmail');
     expect(entries.single.categoryId,
         store.state.categories.firstWhere((c) => c.name == 'Google').id);
+    // 旧版备份（快照仅 Apple / Google）恢复后自动补齐全部预置类型分类。
+    expect(
+      store.state.categories.map((c) => c.name),
+      containsAll(BuiltInCategories.names),
+    );
+    expect(
+      store.state.categories.firstWhere((c) => c.name == 'Apple').builtIn,
+      isFalse,
+    );
     expect(
       store.state.passwordHistory.single.password,
       'old-pw',

@@ -197,6 +197,33 @@ void main() {
       );
     });
 
+    test('导入行按名称自动识别品牌 icon（仅视觉标识）', () async {
+      final categoryId = await service.ensureImportCategory(repo);
+      final rows = [
+        ['name', 'username', 'password'],
+        ['GitHub 主账号', 'me@example.com', 'p1'],
+        ['我的GPT', 'u2', 'p2'],
+        ['无名网站', 'admin', 'p3'],
+      ];
+      final mapping = service.buildMapping(rows.first, null)
+        ..assign(CsvField.name, 0)
+        ..assign(CsvField.account, 1)
+        ..assign(CsvField.password, 2);
+      final report = await service.importRows(
+        repository: repo,
+        rows: rows,
+        mapping: mapping,
+        importCategoryId: categoryId,
+      );
+      expect(report.importedCount, 3);
+      final entries = repo.filteredEntries(const EntryFilter());
+      String iconOf(String name) =>
+          entries.firstWhere((e) => e.name == name).icon;
+      expect(iconOf('GitHub 主账号'), 'github');
+      expect(iconOf('我的GPT'), 'chatgpt');
+      expect(iconOf('无名网站'), '', reason: '无法识别时留空，回退首字母头像');
+    });
+
     test('重复检测按账号+名称', () async {
       await service.ensureImportCategory(repo);
       await repo.addEntries([
