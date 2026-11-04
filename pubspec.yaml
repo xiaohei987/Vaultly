@@ -21,6 +21,10 @@ dependencies:
   # 品牌 logo SVG 渲染（纯 Dart 绘制库，非平台插件）
   flutter_svg: ^2.0.17
   qr_flutter: ^4.1.0
+  # KDBX 读写（KeePass 互操作，features/0007 / ADR 0011：MIT 许可）
+  kpasslib: ^1.1.2
+  # 局域网 WebDAV 服务（纯 Dart，features/0007）
+  shelf: ^1.4.3
 
 dev_dependencies:
   flutter_test:

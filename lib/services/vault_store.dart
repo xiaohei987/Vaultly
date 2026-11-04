@@ -127,12 +127,28 @@ class VaultState {
     required this.categories,
     required this.tags,
     required this.passwordHistory,
+    this.lanSyncPassword,
+    this.lanSyncToken,
+    this.lanSyncDownloadToken,
   });
 
   final List<AccountEntry> entries;
   final List<Category> categories;
   final List<Tag> tags;
   final List<PasswordHistoryItem> passwordHistory;
+
+  /// 局域网同步库密码（changes/0027 / ADR 0012）：随库整体加密落盘，
+  /// 与条目密码同一保护层级（主密码门禁），仅解锁后可读；用于应用重启
+  /// 后自动恢复同步。未启用或已手动关闭时为 null。备份快照不携带该字段
+  /// （恢复备份即重置），不得写入日志。
+  String? lanSyncPassword;
+
+  /// 局域网同步 WebDAV 会话凭据（changes/0028 / ADR 0012 同日增补）：
+  /// Basic Auth 令牌与扫码下载令牌。随库加密落盘、跨重启复用，使 KeePass
+  /// 客户端与扫码链接的配置稳定有效；停止服务即清除。保护层级与红线
+  /// （不入日志、备份快照不携带）同 [lanSyncPassword]。
+  String? lanSyncToken;
+  String? lanSyncDownloadToken;
 
   factory VaultState.initial() {
     final categories = BuiltInCategories.names
@@ -219,6 +235,9 @@ class VaultState {
         'categories': categories.map((c) => c.toJson()).toList(),
         'tags': tags.map((t) => t.toJson()).toList(),
         'passwordHistory': passwordHistory.map((h) => h.toJson()).toList(),
+        'lanSyncPassword': lanSyncPassword,
+        'lanSyncToken': lanSyncToken,
+        'lanSyncDownloadToken': lanSyncDownloadToken,
       };
 
   static VaultState fromJson(Map<String, Object?> json) {
@@ -235,6 +254,10 @@ class VaultState {
       passwordHistory: ((json['passwordHistory'] ?? const []) as List)
           .map((e) => PasswordHistoryItem.fromJson(e as Map<String, Object?>))
           .toList(),
+      // 旧版本库文件无以下字段：缺省 null，向后兼容。
+      lanSyncPassword: json['lanSyncPassword'] as String?,
+      lanSyncToken: json['lanSyncToken'] as String?,
+      lanSyncDownloadToken: json['lanSyncDownloadToken'] as String?,
     );
   }
 }

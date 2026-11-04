@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -5,8 +6,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/entry_filter.dart';
 import '../services/clipboard_service.dart';
+import '../services/keepass/lan_sync_service.dart';
 import '../services/platform/platform_channels.dart';
 import '../services/settings_service.dart';
+import '../services/vault_repository.dart' show VaultRepository;
 import '../services/vault_session.dart';
 import '../services/vault_store.dart' show VaultState;
 import '../services/weak_password.dart';
@@ -114,6 +117,7 @@ class SessionController extends Notifier<SessionState> {
     }
     try {
       await session.createVault(password);
+      _resumeLanSyncIfRunning();
       state = const SessionState(phase: AppPhase.unlocked);
       return true;
     } on Object catch (e) {
@@ -134,6 +138,7 @@ class SessionController extends Notifier<SessionState> {
     }
     try {
       await session.createVaultFromBackup(replacement, password);
+      _resumeLanSyncIfRunning();
       state = const SessionState(phase: AppPhase.unlocked);
       return true;
     } on Object catch (e) {
@@ -150,6 +155,7 @@ class SessionController extends Notifier<SessionState> {
     }
     try {
       await session.unlockWithPassword(password);
+      _resumeLanSyncIfRunning();
       state = const SessionState(phase: AppPhase.unlocked);
       return true;
     } on Object catch (e) {
@@ -168,6 +174,7 @@ class SessionController extends Notifier<SessionState> {
     }
     try {
       await session.unlockWithBiometrics();
+      _resumeLanSyncIfRunning();
       state = const SessionState(phase: AppPhase.unlocked);
       return true;
     } on Object catch (_) {
@@ -178,10 +185,19 @@ class SessionController extends Notifier<SessionState> {
 
   /// 锁定（手动 / 自动锁定计时触发）。
   void lock() {
+    // features/0007 / changes/0026：锁库不停服——局域网同步随进程持续
+    // 运行，库锁定期间托管副本仍可读（仅 KDBX 密文）、写入被拒绝；
+    // 解锁后由 unlock 路径经 LanSyncController.resume 自动重绑恢复。
     _session?.lock();
     ref.read(clipboardServiceProvider).clearNow();
     ref.invalidate(unlockGateProvider);
     state = const SessionState(phase: AppPhase.locked);
+  }
+
+  /// 解锁 / 建库后恢复局域网同步（changes/0026 锁库保持运行）：
+  /// 服务仍在运行时重绑解锁后的新仓库实例；未运行时为 no-op。
+  void _resumeLanSyncIfRunning() {
+    unawaited(ref.read(lanSyncControllerProvider.notifier).resume());
   }
 
   VaultSession? get session => _session;
@@ -284,3 +300,239 @@ class ThemeModeController extends Notifier<ThemeMode> {
 
 final themeModeProvider =
     NotifierProvider<ThemeModeController, ThemeMode>(ThemeModeController.new);
+
+/// 局域网同步服务实例（features/0007；应用级单例）。
+final lanSyncServiceProvider =
+    Provider<LanSyncService>((ref) => LanSyncService());
+
+/// 局域网同步运行状态（features/0007）。
+class LanSyncState {
+  const LanSyncState({
+    this.running = false,
+    this.address,
+    this.username,
+    this.token,
+    this.setupUrl,
+    this.error,
+    this.busy = false,
+  });
+
+  /// 服务运行中。
+  final bool running;
+
+  /// 服务地址（`http://IP:端口/vaultly.kdbx`）。
+  final String? address;
+
+  /// 配对用户名。
+  final String? username;
+
+  /// 配对令牌（仅内存展示；跨重启复用，修改库密码才轮换，changes/0028）。
+  final String? token;
+
+  /// 扫码配置引导页链接（二维码编码对象；免凭据打开引导页，一次覆盖下载
+  /// 导入与持续同步配置两条路径，changes/0024；仅内存展示，停止即失效）。
+  final String? setupUrl;
+
+  /// 最近一次操作错误提示（不含敏感内容）。
+  final String? error;
+
+  /// 开启 / 关闭过渡中。
+  final bool busy;
+
+  bool get hasCredentials => running && username != null && token != null;
+
+  LanSyncState copyWith({
+    bool? running,
+    String? address,
+    String? username,
+    String? token,
+    String? setupUrl,
+    String? error,
+    bool clearError = false,
+    bool? busy,
+  }) {
+    return LanSyncState(
+      running: running ?? this.running,
+      address: address ?? this.address,
+      username: username ?? this.username,
+      token: token ?? this.token,
+      setupUrl: setupUrl ?? this.setupUrl,
+      error: clearError ? null : (error ?? this.error),
+      busy: busy ?? this.busy,
+    );
+  }
+}
+
+/// 局域网同步控制器：opt-in 开关、凭据生成与生命周期。锁库保持运行
+/// （changes/0026）；开启即持久化库密码凭据、会话令牌与启用标记，解锁后
+/// 自动恢复（changes/0027，ADR 0012）；重启后复用同一端口与令牌，KeePass
+/// 客户端配置一次终身有效（changes/0028）。令牌仅在「修改库密码」时轮换
+/// （用户确认的产品语义）：手动关闭保留令牌，重新开启沿用。库密码与令牌
+/// 随加密库落盘（主密码门禁），设置文件只存非敏感启用标记与端口。
+class LanSyncController extends Notifier<LanSyncState> {
+  @override
+  LanSyncState build() => const LanSyncState();
+
+  /// 开启服务。失败返回错误消息（供 UI 展示），成功返回 null。
+  /// 错误消息为固定文案，不透出内部异常细节。
+  ///
+  /// 成功即持久化（changes/0027 / 0028）：库密码凭据与 WebDAV 会话令牌
+  /// 写入加密库（主密码门禁），启用标记与实际绑定端口写入设置文件——
+  /// 重启后复用同一端口与令牌，KeePass 客户端配置一次终身有效。
+  Future<String?> start(String libraryPassword) async {
+    final session = ref.read(vaultSessionProvider).value;
+    final repo = session?.repository;
+    if (repo == null || !repo.isUnlocked) {
+      return '账号库未解锁';
+    }
+    state = state.copyWith(error: null, busy: true, clearError: true);
+    final service = ref.read(lanSyncServiceProvider);
+    final settings = ref.read(settingsProvider).value;
+    final preferredPort = settings?.lanSyncPort ?? LanSyncService.defaultPort;
+    try {
+      await service.start(
+        repository: repo,
+        libraryPassword: libraryPassword,
+        sessionToken: repo.lanSyncToken,
+        downloadToken: repo.lanSyncDownloadToken,
+        preferredPort: preferredPort,
+      );
+    } on Object catch (e) {
+      // 诊断只记异常类型，不记消息（消息可能携带环境细节；类型足以定位根因）。
+      debugPrint('局域网同步开启失败: ${e.runtimeType}');
+      state = const LanSyncState(error: '局域网同步开启失败：服务端口不可用');
+      return '局域网同步开启失败：服务端口不可用';
+    }
+    await _persistCredential(
+      repo,
+      libraryPassword,
+      token: service.token,
+      downloadToken: service.downloadToken,
+    );
+    // 回写实际绑定端口（端口冲突顺延后与持久化值可能不同），保持客户端
+    // 地址稳定；首次开启时该回写落定默认端口。
+    if (settings != null && service.port != settings.lanSyncPort) {
+      settings.lanSyncPort = service.port;
+      try {
+        await settings.save();
+      } on Object catch (_) {}
+    }
+    state = LanSyncState(
+      running: true,
+      address: service.serviceAddress,
+      username: service.username,
+      token: service.token,
+      setupUrl: service.setupUrl,
+    );
+    return null;
+  }
+
+  /// 持久化启用标记与全部同步凭据（库密码 + WebDAV 会话令牌，changes/0028）。
+  /// 持久化失败不回滚本次运行（服务已在托管），仅影响下次重启的自动恢复；
+  /// 凭据缺失场景由 resume 自愈兜底。
+  Future<void> _persistCredential(
+    VaultRepository repo,
+    String password, {
+    required String token,
+    required String downloadToken,
+  }) async {
+    try {
+      await repo.setLanSyncPassword(password);
+      await repo.setLanSyncTokens(token: token, downloadToken: downloadToken);
+    } on Object catch (_) {
+      // 库写盘失败：本次运行不受影响，重启后凭据缺失由自愈清理标记。
+    }
+    try {
+      final settings = ref.read(settingsProvider).value;
+      if (settings != null) {
+        settings.lanSyncEnabled = true;
+        await settings.save();
+      }
+    } on Object catch (_) {}
+  }
+
+  /// 清除持久化的启用标记与库密码凭据（手动关闭 / 修改密码重置共用）。
+  /// 凭据须在库解锁时可清；库已锁定（异常时序）则保留，待下次解锁由
+  /// resume 的自愈逻辑按标记处置。
+  /// 清除持久化的启用标记与库密码凭据；[rotateTokens] 为 true 时连同
+  /// 会话令牌一并清除（修改库密码轮换语义，changes/0028：令牌仅在改密
+  /// 时轮换）。凭据须在库解锁时可清；库已锁定（异常时序）则保留，待
+  /// 下次解锁由 resume 的自愈逻辑按标记处置。
+  Future<void> _clearPersistedCredential({bool rotateTokens = false}) async {
+    try {
+      final settings = ref.read(settingsProvider).value;
+      if (settings != null) {
+        settings.lanSyncEnabled = false;
+        await settings.save();
+      }
+    } on Object catch (_) {}
+    final repo = ref.read(vaultSessionProvider).value?.repository;
+    if (repo != null && repo.isUnlocked) {
+      try {
+        await repo.setLanSyncPassword(null);
+        if (rotateTokens) {
+          await repo.setLanSyncTokens(token: null, downloadToken: null);
+        }
+      } on Object catch (_) {}
+    }
+  }
+
+  /// 关闭服务（手动关闭；[rotateTokens] 为 true 时同时轮换会话令牌，
+  /// 仅「修改库密码」流程使用——令牌只在改密时轮换，changes/0028）。
+  /// 失败静默——停止失败仅影响端口释放。手动关闭保留持久化令牌：
+  /// 重新开启后 KeePass 客户端原配置继续有效。
+  Future<void> stop({bool rotateTokens = false}) async {
+    if (ref.read(lanSyncServiceProvider).isRunning) {
+      try {
+        await ref.read(lanSyncServiceProvider).stop();
+      } on Object catch (_) {
+        // 服务已不健康（端口异常关闭等）：状态仍复位，凭据引用一并丢弃。
+      }
+    }
+    state = const LanSyncState();
+    await _clearPersistedCredential(rotateTokens: rotateTokens);
+  }
+
+  /// 解锁 / 建库后恢复同步：
+  /// - 服务运行中（changes/0026 锁库保持运行）→ 重绑新仓库实例继续同步；
+  ///   换库（恢复备份）重置过库内凭据时，用服务仍持有的库密码回写；
+  /// - 服务未运行且已启用（changes/0027 跨重启自动恢复）→ 以库内凭据
+  ///   自动重启；凭据缺失（恢复备份 / 数据异常）时自愈清除启用标记。
+  Future<void> resume() async {
+    final service = ref.read(lanSyncServiceProvider);
+    final repo = ref.read(vaultSessionProvider).value?.repository;
+    if (repo == null || !repo.isUnlocked) {
+      return;
+    }
+    if (service.isRunning) {
+      await service.rebind(repo);
+      final password = service.libraryPassword;
+      if (password != null && repo.lanSyncPassword == null) {
+        await _persistCredential(
+          repo,
+          password,
+          token: service.token,
+          downloadToken: service.downloadToken,
+        );
+      }
+      return;
+    }
+    final settings = ref.read(settingsProvider).value;
+    if (settings == null || !settings.lanSyncEnabled) {
+      return;
+    }
+    final password = repo.lanSyncPassword;
+    if (password == null || password.isEmpty) {
+      // 凭据缺失：自愈清除标记回到关闭态，避免「开着却永远恢复不了」。
+      settings.lanSyncEnabled = false;
+      try {
+        await settings.save();
+      } on Object catch (_) {}
+      return;
+    }
+    await start(password);
+  }
+}
+
+final lanSyncControllerProvider =
+    NotifierProvider<LanSyncController, LanSyncState>(LanSyncController.new);

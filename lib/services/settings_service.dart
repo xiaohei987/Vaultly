@@ -32,6 +32,16 @@ class SettingsService {
   /// 主题模式（0 跟随系统 / 1 浅色 / 2 深色）。非敏感项。
   int themeMode = 0;
 
+  /// 局域网同步「已启用」标记（changes/0027）：非敏感布尔，随设置文件
+  /// 持久化，应用重启后据此自动恢复同步；库密码凭据本身不在此文件，
+  /// 存于加密库内（VaultState.lanSyncPassword）。
+  bool lanSyncEnabled = false;
+
+  /// 局域网同步稳定端口（changes/0028）：上次成功绑定的端口，重启后复用
+  /// 使 KeePass 客户端地址稳定；null 表示使用默认端口。仅端口号、非敏感
+  /// 项，随设置文件持久化（访问控制由令牌承担）。
+  int? lanSyncPort;
+
   /// 主密码保活窗口：距上次验证超过该时长则禁用生物识别解锁，
   /// 需先输一次主密码（features/0006，呼应 ADR 0006 无找回）。
   static const Duration masterPasswordKeepAlive = Duration(hours: 72);
@@ -60,6 +70,8 @@ class SettingsService {
       lastBackupAt = json['lastBackupAt'] as int?;
       lastMasterPasswordAt = json['lastMasterPasswordAt'] as int?;
       themeMode = (json['themeMode'] ?? 0) as int;
+      lanSyncEnabled = (json['lanSyncEnabled'] ?? false) as bool;
+      lanSyncPort = json['lanSyncPort'] as int?;
     } on Object {
       // 设置文件损坏时回到默认值。
       clipboardClearSeconds = 60;
@@ -69,6 +81,8 @@ class SettingsService {
       lastBackupAt = null;
       lastMasterPasswordAt = null;
       themeMode = 0;
+      lanSyncEnabled = false;
+      lanSyncPort = null;
     }
   }
 
@@ -83,6 +97,8 @@ class SettingsService {
         'lastBackupAt': lastBackupAt,
         'lastMasterPasswordAt': lastMasterPasswordAt,
         'themeMode': themeMode,
+        'lanSyncEnabled': lanSyncEnabled,
+        'lanSyncPort': lanSyncPort,
       }),
       flush: true,
     );

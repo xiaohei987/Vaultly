@@ -2,6 +2,9 @@
     <uses-permission android:name="android.permission.USE_BIOMETRIC"/>
     <!-- 二维码扫码（features/0004）：项目首个运行时权限，拒绝时 Dart 侧引导至系统设置 -->
     <uses-permission android:name="android.permission.CAMERA"/>
+    <!-- 局域网同步（features/0007）：WebDAV 服务绑定端口必需。Flutter 模板默认
+         仅在 debug/profile 清单声明该权限，release 包缺失会导致绑端口直接抛异常 -->
+    <uses-permission android:name="android.permission.INTERNET"/>
     <application
         android:label="Vaultly"
         android:name="${applicationName}"

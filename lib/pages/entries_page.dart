@@ -227,17 +227,24 @@ class _EntriesPageState extends ConsumerState<EntriesPage> {
           PopupMenuButton<String?>(
             tooltip: '按分类筛选',
             itemBuilder: (context) => [
+              // 「全部」用空字符串作哨兵值：框架把 null 值菜单项按取消处理，
+              // 不回调 onSelected，导致选了分类后无法切回全部。
               const PopupMenuItem<String?>(
-                value: null,
+                value: '',
                 child: Text('全部分类'),
               ),
               ...data.categories.map(
                 (c) => PopupMenuItem<String?>(value: c.id, child: Text(c.name)),
               ),
             ],
-            onSelected: (id) => ref
-                .read(entryFilterProvider.notifier)
-                .update(filter.copyWith(categoryId: id, clearCategory: id == null)),
+            onSelected: (id) {
+              final clear = id == null || id.isEmpty;
+              ref.read(entryFilterProvider.notifier).update(
+                    clear
+                        ? filter.copyWith(clearCategory: true)
+                        : filter.copyWith(categoryId: id),
+                  );
+            },
             child: Chip(
               avatar: const Icon(Icons.category, size: 18),
               label: Text(_categoryLabel(filter, data)),
@@ -247,14 +254,19 @@ class _EntriesPageState extends ConsumerState<EntriesPage> {
           PopupMenuButton<String?>(
             tooltip: '按标签筛选',
             itemBuilder: (context) => [
-              const PopupMenuItem<String?>(value: null, child: Text('全部标签')),
+              const PopupMenuItem<String?>(value: '', child: Text('全部标签')),
               ...data.tags.map(
                 (t) => PopupMenuItem<String?>(value: t.id, child: Text(t.name)),
               ),
             ],
-            onSelected: (id) => ref
-                .read(entryFilterProvider.notifier)
-                .update(filter.copyWith(tagId: id, clearTag: id == null)),
+            onSelected: (id) {
+              final clear = id == null || id.isEmpty;
+              ref.read(entryFilterProvider.notifier).update(
+                    clear
+                        ? filter.copyWith(clearTag: true)
+                        : filter.copyWith(tagId: id),
+                  );
+            },
             child: Chip(
               avatar: const Icon(Icons.label_outline, size: 18),
               label: Text(_tagLabel(filter, data)),

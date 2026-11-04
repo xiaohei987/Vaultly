@@ -6,6 +6,9 @@ import '../../widgets/section_header.dart';
 import '../backup/backup_export_page.dart';
 import '../backup/backup_restore_page.dart';
 import '../import/csv_import_page.dart';
+import '../keepass/kdbx_export_page.dart';
+import '../keepass/kdbx_import_page.dart';
+import '../keepass/lan_sync_page.dart';
 import 'categories_page.dart';
 import 'tags_page.dart';
 
@@ -183,6 +186,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               ],
             ),
           ),
+          const SizedBox(height: 16),
+          const _KeepPassGroup(),
           const SizedBox(height: 16),
           const SectionHeader('数据'),
           Card(
@@ -411,4 +416,69 @@ String? validatePasswordInput(String password, String confirm) {
     return '两次输入不一致';
   }
   return null;
+}
+
+/// 「KeePass 互操作」分组（features/0007）：导出 / 导入 KDBX 与局域网同步。
+class _KeepPassGroup extends ConsumerWidget {
+  const _KeepPassGroup();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final syncState = ref.watch(lanSyncControllerProvider);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SectionHeader('KeePass 互操作'),
+        Card(
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            children: [
+              ListTile(
+                leading: const Icon(Icons.file_download_outlined),
+                title: const Text('导出 KDBX'),
+                subtitle: const Text('导出为标准 .kdbx（KeePass 生态通用格式）'),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const KdbxExportPage(),
+                  ),
+                ),
+              ),
+              const Divider(indent: 16, endIndent: 16),
+              ListTile(
+                leading: const Icon(Icons.file_upload_outlined),
+                title: const Text('导入 KDBX'),
+                subtitle: const Text('从 .kdbx 文件合并导入（按修改时间取新）'),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const KdbxImportPage(),
+                  ),
+                ),
+              ),
+              const Divider(indent: 16, endIndent: 16),
+              ListTile(
+                leading: Icon(
+                  Icons.lan_outlined,
+                  color: syncState.running
+                      ? Theme.of(context).colorScheme.primary
+                      : null,
+                ),
+                title: const Text('局域网同步'),
+                subtitle: Text(
+                  syncState.running
+                      ? '运行中 · ${syncState.address ?? ''}'
+                      : '托管 .kdbx 供同网 KeePass 应用编辑（默认关闭）',
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const LanSyncPage(),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
 }

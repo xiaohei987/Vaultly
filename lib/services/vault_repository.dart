@@ -350,6 +350,66 @@ class VaultRepository {
     await _broadcast();
   }
 
+  /// 事务性状态修改（KDBX 合并导入等批量操作共用）：在单个 mutate 事务内
+  /// 执行 [update]，完成后广播新快照。「解析校验先于任何写入」由调用方
+  /// 保证——校验失败的导入不得进入本方法（features/0007）。
+  Future<void> mutateState(void Function(VaultState state) update) async {
+    final dek = _key;
+    await store.mutate(dek, update);
+    await _broadcast();
+  }
+
+  /// 局域网同步库密码凭据（changes/0027 / ADR 0012）：随库加密落盘，
+  /// 仅解锁后可读；供同步服务自动恢复与 UI 读写。库未加载时返回 null。
+  String? get lanSyncPassword =>
+      store.isLoaded ? store.state.lanSyncPassword : null;
+
+  /// 局域网同步 WebDAV 会话凭据（changes/0028）：Basic Auth 令牌与扫码
+  /// 下载令牌，跨重启复用以保持 KeePass 客户端配置稳定。库未加载时 null。
+  String? get lanSyncToken => store.isLoaded ? store.state.lanSyncToken : null;
+
+  String? get lanSyncDownloadToken =>
+      store.isLoaded ? store.state.lanSyncDownloadToken : null;
+
+  /// 写入库密码凭据；[value] 为 null 即清除（手动关闭 / 自愈路径）。
+  /// 不广播快照：凭据变更不属于条目数据变化，UI 与同步重导出无需感知。
+  Future<void> setLanSyncPassword(String? value) async {
+    final dek = _key;
+    await store.mutate(dek, (s) => s.lanSyncPassword = value);
+  }
+
+  /// 写入 WebDAV 会话凭据（两把令牌同事务一次落盘）；值为 null 即清除
+  /// （手动关闭 / 修改库密码重置）。不广播快照，理由同 [setLanSyncPassword]。
+  Future<void> setLanSyncTokens({
+    String? token,
+    String? downloadToken,
+  }) async {
+    final dek = _key;
+    await store.mutate(dek, (s) {
+      s.lanSyncToken = token;
+      s.lanSyncDownloadToken = downloadToken;
+    });
+  }
+
+  /// 全量库数据（含回收站条目与全部密码历史）：KDBX 导出与备份导出共用。
+  FullVaultData allData() {
+    final allEntries = <AccountEntry>[
+      ...filteredEntries(const EntryFilter()),
+      ...filteredEntries(const EntryFilter(trash: true)),
+    ];
+    final history = <PasswordHistoryItem>[];
+    for (final e in allEntries) {
+      history.addAll(historyFor(e.id));
+    }
+    return FullVaultData(
+      entries: allEntries,
+      categories: store.state.categories,
+      tags: store.state.tags,
+      history: history,
+    );
+  }
+
+
   /// 锁定：丢弃 DEK 引用与内存明文状态。
   void lock() {
     dek = null;
@@ -372,4 +432,19 @@ class VaultSnapshot {
   final List<AccountEntry> entries;
   final List<Category> categories;
   final List<Tag> tags;
+}
+
+/// 全量库数据载体（含回收站条目与全部密码历史）。
+class FullVaultData {
+  const FullVaultData({
+    required this.entries,
+    required this.categories,
+    required this.tags,
+    required this.history,
+  });
+
+  final List<AccountEntry> entries;
+  final List<Category> categories;
+  final List<Tag> tags;
+  final List<PasswordHistoryItem> history;
 }

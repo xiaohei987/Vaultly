@@ -270,4 +270,51 @@ void main() {
       containsAll(['Apple', 'Google']),
     );
   });
+
+  test('局域网同步库密码凭据：随库落盘、重载可读、置空即清除（changes/0027）',
+      () async {
+    expect(repo.lanSyncPassword, isNull);
+    await repo.setLanSyncPassword('sync-lib-pw');
+    expect(repo.lanSyncPassword, 'sync-lib-pw');
+
+    // 模拟重启：以同 DEK 从磁盘重新加载库文件。
+    final reloaded = VaultStore(file: store.file);
+    await reloaded.load(dek);
+    final reloadedRepo =
+        VaultRepository(store: reloaded, passwordHistoryLimit: 3);
+    reloadedRepo.dek = dek;
+    expect(reloadedRepo.lanSyncPassword, 'sync-lib-pw');
+
+    // 置空（手动关闭 / 自愈）同样落盘。
+    await reloadedRepo.setLanSyncPassword(null);
+    expect(reloadedRepo.lanSyncPassword, isNull);
+    final again = VaultStore(file: store.file);
+    await again.load(dek);
+    expect(again.state.lanSyncPassword, isNull);
+  });
+
+  test('局域网同步会话令牌：随库落盘、重载可读、置空即清除（changes/0028）',
+      () async {
+    expect(repo.lanSyncToken, isNull);
+    expect(repo.lanSyncDownloadToken, isNull);
+    await repo.setLanSyncTokens(token: 't' * 32, downloadToken: 'd' * 32);
+    expect(repo.lanSyncToken, 't' * 32);
+    expect(repo.lanSyncDownloadToken, 'd' * 32);
+
+    // 模拟重启：以同 DEK 从磁盘重新加载库文件。
+    final reloaded = VaultStore(file: store.file);
+    await reloaded.load(dek);
+    final reloadedRepo =
+        VaultRepository(store: reloaded, passwordHistoryLimit: 3);
+    reloadedRepo.dek = dek;
+    expect(reloadedRepo.lanSyncToken, 't' * 32);
+    expect(reloadedRepo.lanSyncDownloadToken, 'd' * 32);
+
+    // 置空（修改库密码轮换）同样落盘。
+    await reloadedRepo.setLanSyncTokens(token: null, downloadToken: null);
+    final cleared = VaultStore(file: store.file);
+    await cleared.load(dek);
+    expect(cleared.state.lanSyncToken, isNull);
+    expect(cleared.state.lanSyncDownloadToken, isNull);
+  });
 }
