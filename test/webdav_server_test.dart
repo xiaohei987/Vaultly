@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -18,9 +19,7 @@ void main() {
   const username = 'user-x9';
   const token = 'test-token-0123456789abcdef';
   const host = '127.0.0.1';
-  final initial = Uint8List.fromList(
-    List<int>.generate(256, (i) => i & 0xff),
-  );
+  final initial = Uint8List.fromList(List<int>.generate(256, (i) => i & 0xff));
 
   late WebDavServer server;
   late HttpClient client;
@@ -43,8 +42,7 @@ void main() {
     await server.stop();
   });
 
-  test('指定端口与预置下载令牌启动：按端口绑定、下载令牌复用（changes/0028）',
-      () async {
+  test('指定端口与预置下载令牌启动：按端口绑定、下载令牌复用（changes/0028）', () async {
     // 探测一个空闲端口后释放，再要求服务绑定该端口。
     final probe = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
     final freePort = probe.port;
@@ -161,16 +159,25 @@ void main() {
     final res = await request(
       'PROPFIND',
       '/vaultly.kdbx',
-      headers: {
-        'Authorization': basicAuth(username, token),
-        'Depth': '1',
-      },
+      headers: {'Authorization': basicAuth(username, token), 'Depth': '1'},
     );
     expect(res.statusCode, 207);
     final body = await utf8.decoder.bind(res).join();
     expect(body, contains('vaultly.kdbx'));
     expect(body, contains(server.etag!));
     expect(body, contains('multistatus'));
+  });
+
+  test('PROPFIND 集合与文件的 Depth 0 属性符合路径语义', () async {
+    final headers = {'Authorization': basicAuth(username, token), 'Depth': '0'};
+    final root = await request('PROPFIND', '/', headers: headers);
+    final rootXml = await utf8.decoder.bind(root).join();
+    expect(rootXml, contains('<D:collection/>'));
+    expect(rootXml, isNot(contains('vaultly.kdbx')));
+    final file = await request('PROPFIND', '/vaultly.kdbx', headers: headers);
+    final fileXml = await utf8.decoder.bind(file).join();
+    expect(fileXml, contains('vaultly.kdbx'));
+    expect(fileXml, isNot(contains('<D:collection/>')));
   });
 
   test('PUT 更新托管内容并返回新 ETag；GET 可见', () async {
@@ -197,6 +204,67 @@ void main() {
     );
     final body = await utf8.decoder.bind(res2).join();
     expect(body, 'updated-kdbx-content');
+  });
+
+  test('并发相同 If-Match 只允许一个写入成功', () async {
+    final entered = Completer<void>();
+    final release = Completer<void>();
+    var calls = 0;
+    server.onPut = (bytes) async {
+      calls++;
+      entered.complete();
+      await release.future;
+      return const WebDavPutOutcome.acceptAsIs();
+    };
+    final headers = {
+      'Authorization': basicAuth(username, token),
+      'If-Match': server.etag!,
+    };
+    final first = request(
+      'PUT',
+      '/vaultly.kdbx',
+      headers: headers,
+      body: [1, 2, 3],
+    );
+    await entered.future;
+    final second = request(
+      'PUT',
+      '/vaultly.kdbx',
+      headers: headers,
+      body: [4, 5, 6],
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    release.complete();
+    expect((await first).statusCode, 204);
+    expect((await second).statusCode, 412);
+    expect(calls, 1);
+    expect(await readHosted(), [1, 2, 3]);
+  });
+
+  test('多次 HEAD 不改变修改时间，且长度与实际文件一致', () async {
+    final auth = {'Authorization': basicAuth(username, token)};
+    final first = await request('HEAD', '/vaultly.kdbx', headers: auth);
+    final modified = first.headers.value('last-modified');
+    final length = first.contentLength;
+    await first.drain<void>();
+    await Future<void>.delayed(const Duration(milliseconds: 1100));
+    final second = await request('HEAD', '/vaultly.kdbx', headers: auth);
+    expect(second.headers.value('last-modified'), modified);
+    expect(second.contentLength, length);
+    await second.drain<void>();
+    expect((await readHosted()).length, length);
+  });
+
+  test('未知文件路径不能读取或覆盖托管库', () async {
+    for (final method in ['GET', 'HEAD', 'PUT', 'PROPFIND']) {
+      final response = await request(
+        method,
+        '/other.kdbx',
+        headers: {'Authorization': basicAuth(username, token)},
+      );
+      expect(response.statusCode, 404);
+      await response.drain<void>();
+    }
   });
 
   test('过期 If-Match 以 412 拒绝（ETag 乐观并发）', () async {
@@ -229,9 +297,8 @@ void main() {
 
   test('onPut 替换内容（合并 + 重导出语义）→ 返回重导出字节', () async {
     final reexported = utf8.encode('merged-and-reexported');
-    server.onPut = (_) async => WebDavPutOutcome.accepted(
-          Uint8List.fromList(reexported),
-        );
+    server.onPut = (_) async =>
+        WebDavPutOutcome.accepted(Uint8List.fromList(reexported));
     final res = await request(
       'PUT',
       '/vaultly.kdbx',
@@ -270,16 +337,20 @@ void main() {
     expect(server.username, '', reason: '用户名随服务停止丢弃');
     // 端口不应再有监听者。
     await expectLater(
-      () => request('GET', '/vaultly.kdbx', headers: {
-        'Authorization': basicAuth(username, token),
-      }),
+      () => request(
+        'GET',
+        '/vaultly.kdbx',
+        headers: {'Authorization': basicAuth(username, token)},
+      ),
       throwsA(anything),
     );
     // 复用旧端口直接连接也应失败。
     final probe = HttpClient();
     try {
-      final req = await probe
-          .openUrl('GET', Uri.parse('http://$host:$portBefore/'));
+      final req = await probe.openUrl(
+        'GET',
+        Uri.parse('http://$host:$portBefore/'),
+      );
       final res = await req.close();
       // 若竟连上（理论不该），读掉响应避免悬挂。
       await res.fold<BytesBuilder>(BytesBuilder(), (b, c) => b..add(c));
@@ -292,8 +363,11 @@ void main() {
   });
 
   test('日志红线：日志只含方法 / 路径 / 状态码，无令牌与内容', () async {
-    await request('GET', '/vaultly.kdbx',
-        headers: {'Authorization': basicAuth(username, token)});
+    await request(
+      'GET',
+      '/vaultly.kdbx',
+      headers: {'Authorization': basicAuth(username, token)},
+    );
     await request(
       'PUT',
       '/vaultly.kdbx',
@@ -323,15 +397,9 @@ void main() {
   });
 
   test('扫码下载：免凭据 GET /download?token=… 返回 attachment 托管内容', () async {
-    final res = await request(
-      'GET',
-      '/download?token=${server.downloadToken}',
-    );
+    final res = await request('GET', '/download?token=${server.downloadToken}');
     expect(res.statusCode, 200);
-    expect(
-      res.headers.value('content-disposition'),
-      contains('attachment'),
-    );
+    expect(res.headers.value('content-disposition'), contains('attachment'));
     expect(
       res.headers.value('content-disposition'),
       contains('filename="vaultly.kdbx"'),
@@ -347,10 +415,7 @@ void main() {
   test('扫码下载：无令牌 / 令牌不符一律拒绝且不泄露内容', () async {
     final noToken = await request('GET', '/download');
     expect(noToken.statusCode, 403);
-    final wrongToken = await request(
-      'GET',
-      '/download?token=${'0' * 32}',
-    );
+    final wrongToken = await request('GET', '/download?token=${'0' * 32}');
     expect(wrongToken.statusCode, 403);
     // 拒绝路径同样不得返回托管内容。
     final body = await utf8.decoder.bind(noToken).join();
@@ -418,10 +483,7 @@ void main() {
   test('引导页：无令牌 / 令牌不符一律 403 且不泄露页面与凭据', () async {
     final noToken = await request('GET', '/setup');
     expect(noToken.statusCode, 403);
-    final wrongToken = await request(
-      'GET',
-      '/setup?token=${'0' * 32}',
-    );
+    final wrongToken = await request('GET', '/setup?token=${'0' * 32}');
     expect(wrongToken.statusCode, 403);
     // 拒绝路径不得返回页面框架或任何凭据。
     final body = await utf8.decoder.bind(noToken).join();

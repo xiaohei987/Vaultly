@@ -7,6 +7,7 @@ import 'package:vaultly/core/brands.dart';
 import 'package:vaultly/models/vault_models.dart';
 import 'package:vaultly/services/keepass/brand_icon_codec.dart';
 import 'package:vaultly/services/keepass/kdbx_export_service.dart';
+import 'package:vaultly/services/keepass/kdbx_field_map.dart';
 import 'package:vaultly/services/keepass/kdbx_import_service.dart';
 import 'package:vaultly/services/vault_repository.dart';
 import 'package:vaultly/services/vault_store.dart';
@@ -16,7 +17,8 @@ import 'package:vaultly/services/vault_store.dart';
 /// - 往返不产生重复条目（UUID 稳定映射）+ 字段级等价；
 /// - 合并以条目修改时间为准：旧版本不覆盖新修改；
 /// - 品牌图标哈希往返精确恢复；外来图标回退默认不报错；
-/// - 回收站条目不导出；密码历史并入并按保留上限截断。
+/// - 回收站条目不导出；密码历史并入并按保留上限截断；
+/// - 删除对账（changes/0034）：传入缺失 id 软删进回收站；手动导入不删。
 void main() {
   // 注入确定性假渲染器：slug → 固定字节（只当不透明字节参与哈希，
   // 不要求真 PNG；真实渲染链路由 brand_icon_codec_test 覆盖）。
@@ -286,6 +288,211 @@ void main() {
     final data = await importService().parse(movedBytes, libPassword);
     expect(data.entries.map((e) => e.entry.name), isNot(contains('微博')));
     expect(data.entryCount, 1);
+  });
+
+  test('删除对账：deletedIds 命中的活动条目软删进回收站（changes/0034）', () async {
+    final bytes = await exportCurrent();
+    final data = await importService().parse(bytes, libPassword);
+    expect(data.entryCount, 2);
+
+    final result = await importService().mergeInto(
+      data: data,
+      repo: repo,
+      deletedIds: {'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'},
+    );
+    expect(result.deleted, 1);
+
+    // 命中条目软删（进回收站、条目仍在库内可恢复），非物理删除。
+    final intra = repo.store.state.entries
+        .firstWhere((e) => e.id == 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee');
+    expect(intra.deletedAt, isNotNull, reason: '软删进回收站而非物理删除');
+    // 其余条目不受影响。
+    expectWeiboEntry(
+      repo.store.state.entries
+          .firstWhere((e) => e.id == '11111111-2222-4333-8444-555555555555'),
+    );
+  });
+
+  test('删除对账不传（手动导入路径）：缺条目不删库（纯并集语义）', () async {
+    final bytes = await exportCurrent();
+    final data = await importService().parse(bytes, libPassword);
+
+    // 模拟导入文件只含一部分条目：不传 deletedIds 时绝不删除库内缺失条目。
+    final partial = KdbxImportData(
+      entries: [data.entries.first],
+      groupCount: 1,
+      historyCount: 0,
+    );
+    final result = await importService().mergeInto(data: partial, repo: repo);
+    expect(result.deleted, 0);
+    expect(repo.store.state.entries.length, 2);
+    expect(
+      repo.store.state.entries.map((e) => e.deletedAt),
+      everyElement(isNull),
+    );
+  });
+
+  test('删除对账：已在回收站的条目不被重复处理', () async {
+    final bytes = await exportCurrent();
+    final data = await importService().parse(bytes, libPassword);
+
+    // 先在库内软删，再以同一 id 走删除对账：不应重复计数或改写软删时间。
+    await repo.delete('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee');
+    final deletedAtBefore = repo.store.state.entries
+        .firstWhere((e) => e.id == 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee')
+        .deletedAt;
+
+    final result = await importService().mergeInto(
+      data: data,
+      repo: repo,
+      deletedIds: {'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'},
+    );
+    expect(result.deleted, 0);
+    expect(
+      repo.store.state.entries
+          .firstWhere((e) => e.id == 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee')
+          .deletedAt,
+      deletedAtBefore,
+    );
+  });
+
+  test('KDBX 墓碑（DeletedObjects）对账：永久删除软删进回收站（验收修正）', () async {
+    final bytes = await exportCurrent();
+    final db = await openForTest(bytes, libPassword);
+    final victim =
+        db.root.allEntries.firstWhere((e) => e.fields['Title']?.text == '微博');
+    // kpasslib move(target: null) = 永久删除并写墓碑（KeePassium /
+    // KeePass 2.x 清空回收站与禁用回收站时的删除形态）。
+    db.move(item: victim, target: null);
+    final tombstoned = Uint8List.fromList(await db.save());
+
+    final data = await importService().parse(tombstoned, libPassword);
+    expect(
+      data.deletionTimes,
+      contains('11111111-2222-4333-8444-555555555555'),
+    );
+    // 墓碑时间（当前）晚于条目 updatedAt（2023）→ LWW 删除胜出。
+    final result = await importService().mergeInto(
+      data: data,
+      repo: repo,
+      deletionTimes: data.deletionTimes,
+    );
+    expect(result.deleted, 1);
+    expect(
+      repo.store.state.entries
+          .firstWhere((e) => e.id == '11111111-2222-4333-8444-555555555555')
+          .deletedAt,
+      isNotNull,
+      reason: '墓碑命中的活动条目软删进回收站',
+    );
+  });
+
+  test('KDBX 墓碑 LWW：Vaultly 侧更新晚于删除操作时不删（验收修正）', () async {
+    // 直接改 store 状态把微博条目 updatedAt 抬到未来（upsertEntry 会强制
+    // 改写 updatedAt 为当前时间，无法表达「晚于墓碑的更新」）。
+    final idx =
+        repo.store.state.entries.indexWhere((e) => e.name == '微博');
+    repo.store.state.entries[idx] =
+        repo.store.state.entries[idx].copyWith(updatedAt: 4102444800000);
+
+    final bytes = await exportCurrent();
+    final db = await openForTest(bytes, libPassword);
+    final victim =
+        db.root.allEntries.firstWhere((e) => e.fields['Title']?.text == '微博');
+    db.move(item: victim, target: null);
+    final tombstoned = Uint8List.fromList(await db.save());
+
+    final data = await importService().parse(tombstoned, libPassword);
+    final result = await importService().mergeInto(
+      data: data,
+      repo: repo,
+      deletionTimes: data.deletionTimes,
+    );
+    expect(result.deleted, 0, reason: '删除操作不新于条目本身：Vaultly 胜出');
+    expect(
+      repo.store.state.entries
+          .firstWhere((e) => e.name == '微博')
+          .deletedAt,
+      isNull,
+    );
+  });
+
+  test('KDBX 回收站条目的位置变更时间进入删除对账数据（验收修正）', () async {
+    final bytes = await exportCurrent();
+    final db = await openForTest(bytes, libPassword);
+    final victim =
+        db.root.allEntries.firstWhere((e) => e.fields['Title']?.text == '微博');
+    db.move(item: victim, target: db.recycleBin);
+    final moved = Uint8List.fromList(await db.save());
+
+    final data = await importService().parse(moved, libPassword);
+    expect(
+      data.deletionTimes.keys,
+      contains('11111111-2222-4333-8444-555555555555'),
+    );
+    expect(
+      data.deletionTimes['11111111-2222-4333-8444-555555555555']!,
+      greaterThan(1700000100000),
+      reason: '移入回收站的时间（locationChange）晚于条目原修改时间',
+    );
+  });
+
+  test('墓碑对账优先于活动条目：被复活的条目仍被软删（验收修正）', () async {
+    final bytes = await exportCurrent();
+    final data = await importService().parse(bytes, libPassword);
+    const weiboId = '11111111-2222-4333-8444-555555555555';
+    // 同一 PUT 中条目既以活动形态出现（被其他副本复活）又带墓碑：墓碑胜出。
+    final result = await importService().mergeInto(
+      data: data,
+      repo: repo,
+      deletionTimes: {weiboId: DateTime.now().millisecondsSinceEpoch},
+    );
+    expect(result.deleted, 1);
+    expect(
+      repo.store.state.entries.firstWhere((e) => e.id == weiboId).deletedAt,
+      isNotNull,
+    );
+  });
+
+  test('Vaultly 侧删除导出为 KDBX 墓碑（验收修正）', () async {
+    await repo.delete('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee');
+    final bytes = await exportCurrent();
+    final db = await openForTest(bytes, libPassword);
+    expect(db.deletedObjects, isNotEmpty);
+    expect(
+      db.deletedObjects.keys.map(vaultlyIdFromUuid),
+      contains('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'),
+      reason: '软删条目导出为 DeletedObjects 墓碑，合并型客户端据此不复活',
+    );
+    // 活动条目照常导出（墓碑与活动条目共存于墓碑表）。
+    final data = await importService().parse(bytes, libPassword);
+    expect(data.entries.map((e) => e.entry.name), isNot(contains('内网平台')));
+  });
+
+  test('整组移入回收站时使用祖先分组移动时间作为删除证据', () async {
+    final bytes = await exportService().exportKdbx(data: repo.allData(), libraryPassword: libPassword);
+    final db = await openForTest(bytes, libPassword);
+    final group = db.root.allGroups.firstWhere((g) => g.entries.isNotEmpty);
+    final victim = group.entries.first;
+    final moved = DateTime.utc(2030, 1, 1);
+    db.move(item: group, target: db.recycleBin);
+    group.times.locationChange = KdbxTime(moved);
+    final data = await importService().parse(Uint8List.fromList(await db.save()), libPassword);
+    expect(data.deletionTimes[vaultlyIdFromUuid(victim.uuid)], moved.millisecondsSinceEpoch);
+  });
+
+  test('活动条目移动分组时采用位置变更时间', () async {
+    final bytes = await exportService().exportKdbx(data: repo.allData(), libraryPassword: libPassword);
+    final db = await openForTest(bytes, libPassword);
+    final victim = db.root.allEntries.first;
+    final group = db.createGroup(parent: db.root, name: '新分类');
+    db.move(item: victim, target: group);
+    final moved = DateTime.utc(2030, 1, 2);
+    victim.times.locationChange = KdbxTime(moved);
+    final data = await importService().parse(Uint8List.fromList(await db.save()), libPassword);
+    final incoming = data.entries.firstWhere((e) => e.entry.id == vaultlyIdFromUuid(victim.uuid));
+    expect(incoming.categoryName, '新分类');
+    expect(incoming.entry.updatedAt, moved.millisecondsSinceEpoch);
   });
 
   test('外来自定义图标回退默认图标且不报错、不存储字节', () async {

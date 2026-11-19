@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vaultly/models/entry_filter.dart';
+import 'package:vaultly/models/lan_sync_models.dart';
 import 'package:vaultly/models/vault_models.dart';
 import 'package:vaultly/services/vault_repository.dart';
 import 'package:vaultly/services/vault_store.dart';
@@ -317,4 +318,14 @@ void main() {
     expect(cleared.state.lanSyncToken, isNull);
     expect(cleared.state.lanSyncDownloadToken, isNull);
   });
+  test('恢复备份替换库时清除旧冲突上传', () async {
+    await repo.savePendingLanSyncUpload(const PendingLanSyncUpload(
+        id: 'old', content: 'ciphertext', createdAt: 1));
+    await repo.replaceAll(VaultState.initial());
+    expect(repo.pendingLanSyncUploads, isEmpty);
+    final reloaded = VaultStore(file: store.file);
+    await reloaded.load(dek);
+    expect(reloaded.state.pendingLanSyncUploads, isEmpty);
+  });
+
 }

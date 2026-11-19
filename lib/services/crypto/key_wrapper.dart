@@ -50,13 +50,29 @@ class KeyWrapper {
     return _unwrapDek(wrap, kek, '主密码错误');
   }
 
-  /// 用生物识别 RK 解出 DEK。认证失败 / 数据损坏抛 [KeyWrapException]。
-  Future<Uint8List> unwrapWithRk(VaultMeta meta, List<int> rk) async {
-    final wrap = meta.wrapOfKind(KeyWrapKind.biometric);
+  /// 从主密码派生 KEK1（两段式 TOTP 门禁公开入口，ADR 0014）。
+  Future<Uint8List> deriveKek(
+    String password,
+    List<int> salt,
+    KdfParams params,
+  ) {
+    return _deriveKek(password, salt, params);
+  }
+
+  /// 以既有 KEK1 解出 DEK（两段式 TOTP 门禁：主密码验证与 DEK 解包分离，
+  /// TOTP 通过后沿用已派生的 KEK，避免二次 Argon2id，ADR 0014）。
+  Future<Uint8List> unwrapDekWithKek(VaultMeta meta, List<int> kek) async {
+    final wrap = meta.wrapOfKind(KeyWrapKind.password);
     if (wrap == null) {
-      throw const KeyWrapException('生物识别未开启');
+      throw const WrongMasterPasswordException('主密码包装记录缺失');
     }
-    return _unwrapDek(wrap, Uint8List.fromList(rk), '生物识别密钥无效');
+    return _unwrapDek(wrap, kek, '主密码错误');
+  }
+
+  /// 用生物识别 RK 解出 DEK。认证失败 / 数据损坏抛 [KeyWrapException]。
+  /// （[unwrapWithRkOfKind] 的 biometric 便捷形态。）
+  Future<Uint8List> unwrapWithRk(VaultMeta meta, List<int> rk) async {
+    return unwrapWithRkOfKind(meta, rk, KeyWrapKind.biometric);
   }
 
   /// 生成随机 RK 并写入 DEK 的生物识别包装记录（DEK 由调用方传入，仅在内存）。
@@ -88,14 +104,135 @@ class KeyWrapper {
     return meta.removeWrap(KeyWrapKind.biometric);
   }
 
+  /// 用 [kind] 通道的 RK 解出 DEK（biometric / device 通用，
+  /// ADR 0014 device 通道构造与 biometric 对等）。
+  /// 认证失败 / 数据损坏抛 [KeyWrapException]。
+  Future<Uint8List> unwrapWithRkOfKind(
+    VaultMeta meta,
+    List<int> rk,
+    KeyWrapKind kind,
+  ) async {
+    final wrap = meta.wrapOfKind(kind);
+    if (wrap == null) {
+      throw const KeyWrapException('包装记录缺失');
+    }
+    return _unwrapDek(wrap, Uint8List.fromList(rk), '解锁密钥无效');
+  }
+
+  /// —— 登录二次验证（ADR 0014 决策一）——
+
+  /// 绑定登录 TOTP：以 KEK1（Argon2id(主密码, password wrap 盐)）包裹
+  /// secret 后写入 meta。盐与 password wrap 同值——解锁时单次 KDF 派生
+  /// 同时服务 TOTP secret 与 DEK 两路解包裹（interfaces/0003）。
+  Future<VaultMeta> bindLoginTotp(
+    VaultMeta meta,
+    List<int> secretBytes,
+    String masterPassword,
+  ) async {
+    final passwordWrap = meta.wrapOfKind(KeyWrapKind.password);
+    if (passwordWrap == null) {
+      throw const KeyWrapException('主密码包装记录缺失');
+    }
+    final kek = await _deriveKek(masterPassword, passwordWrap.salt, meta.kdf);
+    final box = await _cipher.encrypt(secretBytes, kek);
+    return meta.copyWith(
+      loginTotp: LoginTotpWrap(
+        salt: passwordWrap.salt,
+        nonce: box.nonce,
+        wrapped: box.cipherText,
+        mac: box.mac,
+        kdfParams: meta.kdf,
+      ),
+    );
+  }
+
+  /// 用 KEK1 解出登录 TOTP secret。主密码错误（GCM 校验失败）抛
+  /// [WrongMasterPasswordException]，门禁阶段不会让错误密码走到 TOTP。
+  Future<Uint8List> unwrapLoginTotp(VaultMeta meta, List<int> kek) async {
+    final wrap = meta.loginTotp;
+    if (wrap == null) {
+      throw const KeyWrapException('登录二次验证未绑定');
+    }
+    try {
+      return await _cipher.decrypt(
+        EncryptedBox(
+          cipherText: wrap.wrapped,
+          nonce: wrap.nonce,
+          mac: wrap.mac,
+        ),
+        kek,
+      );
+    } on CipherException {
+      throw const WrongMasterPasswordException('主密码错误');
+    }
+  }
+
+  /// 移除登录 TOTP 绑定记录。
+  VaultMeta unbindLoginTotp(VaultMeta meta) {
+    return meta.copyWith(clearLoginTotp: true);
+  }
+
+  /// —— 可信设备扫码解锁（ADR 0014 决策二）——
+
+  /// 配对：生成随机 RK 并写入 DEK 的 device 包装记录（RK 由手机保管，
+  /// 桌面只留包装记录），同时落可信设备标识。幂等替换既有 device 包装
+  /// （重复配对不留多条记录，与 enableBiometric 同语义）。
+  Future<(VaultMeta, Uint8List)> enableTrustedDevice(
+    VaultMeta meta,
+    List<int> dek, {
+    required String deviceId,
+  }) async {
+    final rk = _randomBytes(dekLength);
+    final box = await _cipher.encrypt(dek, rk);
+    final wrap = KeyWrap(
+      kind: KeyWrapKind.device,
+      salt: const [],
+      nonce: box.nonce,
+      wrapped: box.cipherText,
+      mac: box.mac,
+      kdfParams: null,
+    );
+    final hasExisting = meta.wrapOfKind(KeyWrapKind.device) != null;
+    final next = (hasExisting
+            ? meta.replaceWrap(KeyWrapKind.device, wrap)
+            : meta.withWrap(wrap))
+        .copyWith(trustedDeviceId: deviceId);
+    return (next, rk);
+  }
+
+  /// 解绑可信设备：移除 device 包装与设备标识。
+  VaultMeta disableTrustedDevice(VaultMeta meta) {
+    return meta
+        .removeWrap(KeyWrapKind.device)
+        .copyWith(clearTrustedDeviceId: true);
+  }
+
   /// 换主密码：新盐重派生 KEK1 并重包装 DEK（不动库数据，ADR 0004 影响）。
+  /// [loginTotpSecret] 非空时（已绑定登录二次验证，ADR 0014）以新 KEK1
+  /// 同步重加密 loginTotp 字段（其盐与新 password wrap 盐同值）。
   Future<VaultMeta> changeMasterPassword(
     VaultMeta meta,
     List<int> dek,
-    String newPassword,
-  ) async {
+    String newPassword, {
+    List<int>? loginTotpSecret,
+  }) async {
     final wrap = await _wrapWithPassword(dek, newPassword, meta.kdf);
-    return meta.replaceWrap(KeyWrapKind.password, wrap);
+    var next = meta.replaceWrap(KeyWrapKind.password, wrap);
+    if (loginTotpSecret != null) {
+      // 新 KEK1 与新 DEK 包装同盐同派生（loginTotp 盐随 password wrap 盐）。
+      final kek = await _deriveKek(newPassword, wrap.salt, meta.kdf);
+      final box = await _cipher.encrypt(loginTotpSecret, kek);
+      next = next.copyWith(
+        loginTotp: LoginTotpWrap(
+          salt: wrap.salt,
+          nonce: box.nonce,
+          wrapped: box.cipherText,
+          mac: box.mac,
+          kdfParams: meta.kdf,
+        ),
+      );
+    }
+    return next;
   }
 
   Future<KeyWrap> _wrapWithPassword(
@@ -153,7 +290,10 @@ class KeyWrapper {
 }
 
 /// 包装记录类别。
-enum KeyWrapKind { password, biometric }
+///
+/// `device` 为可信设备扫码解锁的第三路包装（ADR 0014）：构造与 biometric
+/// 对等（RK 直接作 KEK、盐为空），RK 由手机端保管、桌面不落盘。
+enum KeyWrapKind { password, biometric, device }
 
 /// 一条 DEK 包装记录（含盐、参数与版本号，见 ADR 0004）。
 class KeyWrap {
@@ -183,10 +323,7 @@ class KeyWrap {
       };
 
   static KeyWrap fromJson(Map<String, Object?> json) => KeyWrap(
-        kind: KeyWrapKind.values.firstWhere(
-          (k) => k.name == json['kind'],
-          orElse: () => KeyWrapKind.password,
-        ),
+        kind: _kindFromName(json['kind'] as String?),
         salt: (json['salt']! as List).cast<int>(),
         nonce: (json['nonce']! as List).cast<int>(),
         wrapped: (json['wrapped']! as List).cast<int>(),
@@ -194,6 +331,53 @@ class KeyWrap {
         kdfParams: json['kdf'] == null
             ? null
             : KdfParams.fromJson(json['kdf']! as Map<String, Object?>),
+      );
+
+  /// 未知包装类型显式报错（ADR 0014 兼容性注意：旧实现回落 password 会把
+  /// device 包装按主密码通道解析，静默错路不如显式报错——升级提示给出）。
+  static KeyWrapKind _kindFromName(String? name) {
+    for (final k in KeyWrapKind.values) {
+      if (k.name == name) {
+        return k;
+      }
+    }
+    throw KeyWrapException('元数据包含未知包装类型「$name」，请升级应用');
+  }
+}
+
+/// 登录二次验证包裹记录（ADR 0014 决策一）：库级 TOTP secret 以 KEK1
+/// （Argon2id(主密码, password wrap 盐) 经 AES-256-GCM）包裹。盐与 password
+/// wrap 保持同值（换主密码时同步更新），解锁门禁单次派生复用。
+class LoginTotpWrap {
+  const LoginTotpWrap({
+    required this.salt,
+    required this.nonce,
+    required this.wrapped,
+    required this.mac,
+    required this.kdfParams,
+  });
+
+  final List<int> salt;
+  final List<int> nonce;
+  final List<int> wrapped;
+  final List<int> mac;
+  final KdfParams kdfParams;
+
+  Map<String, Object?> toJson() => {
+        'salt': salt,
+        'nonce': nonce,
+        'wrapped': wrapped,
+        'mac': mac,
+        'kdf': kdfParams.toJson(),
+      };
+
+  static LoginTotpWrap fromJson(Map<String, Object?> json) => LoginTotpWrap(
+        salt: (json['salt']! as List).cast<int>(),
+        nonce: (json['nonce']! as List).cast<int>(),
+        wrapped: (json['wrapped']! as List).cast<int>(),
+        mac: (json['mac']! as List).cast<int>(),
+        kdfParams:
+            KdfParams.fromJson(json['kdf']! as Map<String, Object?>),
       );
 }
 
@@ -204,12 +388,23 @@ class VaultMeta {
     required this.kdf,
     required this.wraps,
     required this.createdAt,
+    this.loginTotp,
+    this.trustedDeviceId,
   });
 
   final int version;
   final KdfParams kdf;
   final List<KeyWrap> wraps;
   final int createdAt;
+
+  /// 登录二次验证包裹字段（ADR 0014）：库级 TOTP secret 以 KEK1 包裹
+  /// （盐与 password wrap 保持同值，解锁单次派生复用，见 interfaces/0003）。
+  /// 非 null 即「已绑定」。
+  final LoginTotpWrap? loginTotp;
+
+  /// 可信设备标识（非敏感随机 ID，ADR 0014）：手机端据此索引保管的 RK。
+  /// 非 null 即「已配对」。
+  final String? trustedDeviceId;
 
   KeyWrap? wrapOfKind(KeyWrapKind kind) {
     for (final w in wraps) {
@@ -220,30 +415,49 @@ class VaultMeta {
     return null;
   }
 
-  VaultMeta withWrap(KeyWrap wrap) =>
-      VaultMeta(version: version, kdf: kdf, wraps: [...wraps, wrap], createdAt: createdAt);
-
-  VaultMeta replaceWrap(KeyWrapKind kind, KeyWrap wrap) {
-    final next = wraps.map((w) => w.kind == kind ? wrap : w).toList();
-    return VaultMeta(version: version, kdf: kdf, wraps: next, createdAt: createdAt);
-  }
-
-  VaultMeta removeWrap(KeyWrapKind kind) {
+  VaultMeta copyWith({
+    List<KeyWrap>? wraps,
+    LoginTotpWrap? loginTotp,
+    bool clearLoginTotp = false,
+    String? trustedDeviceId,
+    bool clearTrustedDeviceId = false,
+  }) {
     return VaultMeta(
       version: version,
       kdf: kdf,
-      wraps: wraps.where((w) => w.kind != kind).toList(),
+      wraps: wraps ?? this.wraps,
       createdAt: createdAt,
+      loginTotp: clearLoginTotp ? null : (loginTotp ?? this.loginTotp),
+      trustedDeviceId:
+          clearTrustedDeviceId ? null : (trustedDeviceId ?? this.trustedDeviceId),
     );
   }
 
+  VaultMeta withWrap(KeyWrap wrap) => copyWith(wraps: [...wraps, wrap]);
+
+  VaultMeta replaceWrap(KeyWrapKind kind, KeyWrap wrap) {
+    return copyWith(wraps: wraps.map((w) => w.kind == kind ? wrap : w).toList());
+  }
+
+  VaultMeta removeWrap(KeyWrapKind kind) {
+    return copyWith(wraps: wraps.where((w) => w.kind != kind).toList());
+  }
+
   bool get biometricEnabled => wrapOfKind(KeyWrapKind.biometric) != null;
+
+  /// 登录二次验证已绑定（ADR 0014）。
+  bool get loginTotpEnabled => loginTotp != null;
+
+  /// 可信设备已配对（存在 device 包装）。
+  bool get trustedDeviceEnabled => wrapOfKind(KeyWrapKind.device) != null;
 
   Map<String, Object?> toJson() => {
         'version': version,
         'kdf': kdf.toJson(),
         'wraps': wraps.map((w) => w.toJson()).toList(),
         'createdAt': createdAt,
+        if (loginTotp != null) 'loginTotp': loginTotp!.toJson(),
+        if (trustedDeviceId != null) 'trustedDeviceId': trustedDeviceId,
       };
 
   String encode() => jsonEncode(toJson());
@@ -255,6 +469,10 @@ class VaultMeta {
             .map((e) => KeyWrap.fromJson(e as Map<String, Object?>))
             .toList(),
         createdAt: (json['createdAt'] ?? 0) as int,
+        loginTotp: json['loginTotp'] == null
+            ? null
+            : LoginTotpWrap.fromJson(json['loginTotp']! as Map<String, Object?>),
+        trustedDeviceId: json['trustedDeviceId'] as String?,
       );
 
   /// 读取侧车文件；不存在返回 null，格式错误抛 [KeyWrapException]。

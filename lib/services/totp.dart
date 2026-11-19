@@ -92,6 +92,63 @@ class TotpService {
     return periodMs - (time % periodMs);
   }
 
+  /// 校验用户输入的动态验证码（ADR 0014 登录二次验证）。
+  ///
+  /// 允许 [window] 步长窗口（默认 ±1，容忍设备间时钟偏移）；比较为常数
+  /// 时间（防时序侧信道）。任意一步命中即通过。
+  static bool verifyCode({
+    required String secretBase32,
+    required String code,
+    int window = 1,
+    int digits = 6,
+    int period = 30,
+    TotpAlgorithm algorithm = TotpAlgorithm.sha1,
+    int? timeMs,
+  }) {
+    final trimmed = code.trim();
+    if (trimmed.length != digits || int.tryParse(trimmed) == null) {
+      return false;
+    }
+    final time = timeMs ?? DateTime.now().millisecondsSinceEpoch;
+    final counter = (time ~/ 1000) ~/ period;
+    List<int> secret;
+    try {
+      secret = Base32.decode(secretBase32);
+    } on Object {
+      return false;
+    }
+    var matched = false;
+    final candidate = List.generate(
+      digits,
+      (i) => trimmed.codeUnitAt(i),
+    );
+    for (var offset = -window; offset <= window && !matched; offset++) {
+      final expected = generateCodeFromCounter(
+        secret: secret,
+        counter: counter + offset,
+        digits: digits,
+        algorithm: algorithm,
+      );
+      if (constantTimeEquals(
+        expected.codeUnits,
+        candidate,
+      )) {
+        matched = true;
+      }
+    }
+    return matched;
+  }
+
+  /// 常数时间整数序列比较（长度不同时仍遍历较短序列，防止时序泄露）。
+  static bool constantTimeEquals(List<int> a, List<int> b) {
+    var diff = a.length ^ b.length;
+    final n = a.length < b.length ? a.length : b.length;
+    for (var i = 0; i < n; i++) {
+      diff |= (a[i] ^ b[i]) & 0xff;
+    }
+    return diff == 0;
+  }
+
   /// 解析用户粘贴的 TOTP 配置：支持裸 Base32 密钥与 otpauth:// URI。
   /// 返回解析结果；无法识别时抛 [FormatException]。
   static ParsedTotpSecret parsePastedSecret(String input) {

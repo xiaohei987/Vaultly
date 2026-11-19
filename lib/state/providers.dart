@@ -5,7 +5,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/entry_filter.dart';
+import '../models/lan_sync_models.dart';
 import '../services/clipboard_service.dart';
+import '../services/crypto/key_wrapper.dart' show KeyWrapException;
 import '../services/keepass/lan_sync_service.dart';
 import '../services/platform/platform_channels.dart';
 import '../services/settings_service.dart';
@@ -15,8 +17,17 @@ import '../services/vault_store.dart' show VaultState;
 import '../services/weak_password.dart';
 
 export '../models/entry_filter.dart';
+export '../models/lan_sync_models.dart';
 export '../services/vault_repository.dart' show VaultRepository, VaultSnapshot;
-export '../services/vault_session.dart' show EntryPalette, VaultSession;
+export '../services/crypto/key_wrapper.dart' show KeyWrapException, VaultMeta;
+export '../services/vault_session.dart'
+    show
+        EntryPalette,
+        TotpBackoffException,
+        TotpMismatchException,
+        TotpRequiredException,
+        TrustedDeviceInvitation,
+        VaultSession;
 export '../services/weak_password.dart'
     show WeakPasswordDetector, WeakPasswordResult;
 
@@ -24,12 +35,14 @@ export '../services/weak_password.dart'
 final appNavigatorKey = GlobalKey<NavigatorState>();
 
 /// 平台通道网关。
-final platformGatewayProvider =
-    Provider<PlatformGateway>((ref) => PlatformGateway());
+final platformGatewayProvider = Provider<PlatformGateway>(
+  (ref) => PlatformGateway(),
+);
 
 /// 剪贴板服务（应用级单例）。
-final clipboardServiceProvider =
-    Provider<ClipboardService>((ref) => ClipboardService());
+final clipboardServiceProvider = Provider<ClipboardService>(
+  (ref) => ClipboardService(),
+);
 
 /// 应用数据目录（异步初始化一次）。
 final appDirProvider = FutureProvider<String>((ref) async {
@@ -44,7 +57,8 @@ final settingsProvider = FutureProvider<SettingsService>((ref) async {
   );
   await service.load();
   // 剪贴板自动清空时长随设置加载同步到服务单例（features/0001）。
-  ref.read(clipboardServiceProvider).defaultSeconds = service.clipboardClearSeconds;
+  ref.read(clipboardServiceProvider).defaultSeconds =
+      service.clipboardClearSeconds;
   return service;
 });
 
@@ -64,15 +78,35 @@ enum AppPhase { loading, noVault, locked, unlocked }
 
 /// 会话状态（phase + 提示信息）。
 class SessionState {
-  const SessionState({required this.phase, this.error});
+  const SessionState({
+    required this.phase,
+    this.error,
+    this.awaitingTotp = false,
+    this.totpBackoffMs = 0,
+  });
 
   final AppPhase phase;
   final String? error;
 
-  SessionState copyWith({AppPhase? phase, String? error, bool clearError = false}) {
+  /// 登录二次验证两段式进行中（ADR 0014）：主密码已验证、等待 TOTP 输入。
+  /// 主密码错误 / 解锁完成 / 锁定时复位为 false。
+  final bool awaitingTotp;
+
+  /// TOTP 退避剩余毫秒数（解锁页据此倒计时禁用）。
+  final int totpBackoffMs;
+
+  SessionState copyWith({
+    AppPhase? phase,
+    String? error,
+    bool clearError = false,
+    bool? awaitingTotp,
+    int? totpBackoffMs,
+  }) {
     return SessionState(
       phase: phase ?? this.phase,
       error: clearError ? null : (error ?? this.error),
+      awaitingTotp: awaitingTotp ?? this.awaitingTotp,
+      totpBackoffMs: totpBackoffMs ?? this.totpBackoffMs,
     );
   }
 }
@@ -147,21 +181,77 @@ class SessionController extends Notifier<SessionState> {
     }
   }
 
-  /// 主密码解锁。
-  Future<bool> unlockWithPassword(String password) async {
+  /// 主密码解锁（含登录二次验证两段式，ADR 0014）：
+  /// - 未绑定：与原流程一致；
+  /// - [TotpRequiredException]：主密码已验证，置 awaitingTotp 供解锁页
+  ///   展示 TOTP 输入段（DEK 未进内存）；
+  /// - [TotpBackoffException]：退避中，剩余毫秒数随状态下发。
+  Future<bool> unlockWithPassword(String password, {String? totpCode}) async {
     final session = _session;
     if (session == null) {
       return false;
     }
     try {
-      await session.unlockWithPassword(password);
+      await session.unlockWithPassword(password, totpCode: totpCode);
       _resumeLanSyncIfRunning();
       state = const SessionState(phase: AppPhase.unlocked);
       return true;
+    } on TotpRequiredException {
+      state = SessionState(
+        phase: AppPhase.locked,
+        awaitingTotp: true,
+        error: null,
+      );
+      return false;
+    } on TotpBackoffException catch (e) {
+      state = SessionState(
+        phase: AppPhase.locked,
+        awaitingTotp: true,
+        totpBackoffMs: e.remainingMs,
+        error: null,
+      );
+      return false;
     } on Object catch (e) {
-      state = SessionState(phase: AppPhase.locked, error: e.toString());
+      state = SessionState(
+        phase: AppPhase.locked,
+        error: e.toString(),
+        totpBackoffMs: 0,
+      );
       return false;
     }
+  }
+
+  /// 桌面扫码解锁（ADR 0014）：起一次性监听并返回二维码句柄。
+  /// 失败抛 KeyWrapException（未配对 / 保活超期）。
+  Future<TrustedDeviceInvitation> beginTrustedDeviceUnlock() async {
+    final session = _session;
+    if (session == null) {
+      throw const KeyWrapException('会话未就绪');
+    }
+    return session.beginTrustedDeviceUnlock();
+  }
+
+  /// 桌面可信设备配对（解锁态，设置页发起，ADR 0014）。
+  Future<TrustedDeviceInvitation> beginTrustedDevicePairing() async {
+    final session = _session;
+    if (session == null) {
+      throw StateError('会话未就绪');
+    }
+    return session.beginTrustedDevicePairing();
+  }
+
+  /// 桌面解绑可信设备（解锁态，设置页发起）。
+  Future<void> unbindTrustedDevice() async {
+    final session = _session;
+    if (session == null) {
+      return;
+    }
+    await session.unbindTrustedDevice();
+  }
+
+  /// 无异常状态码的提示（扫码解锁取消等，仅本周期展示）。
+  void setTransientError(String message) {
+    state = state.copyWith(error: message);
   }
 
   /// 生物识别解锁（ADR 0005：认证绑定 RK 解包）。
@@ -203,8 +293,9 @@ class SessionController extends Notifier<SessionState> {
   VaultSession? get session => _session;
 }
 
-final sessionProvider =
-    NotifierProvider<SessionController, SessionState>(SessionController.new);
+final sessionProvider = NotifierProvider<SessionController, SessionState>(
+  SessionController.new,
+);
 
 /// 锁定页解锁方式门控状态（features/0006）。
 class UnlockGate {
@@ -226,8 +317,9 @@ class UnlockGate {
 final unlockGateProvider = FutureProvider<UnlockGate>((ref) async {
   final settings = await ref.watch(settingsProvider.future);
   await ref.watch(vaultSessionProvider.future);
-  final available =
-      await ref.read(platformGatewayProvider).isBiometricAvailable();
+  final available = await ref
+      .read(platformGatewayProvider)
+      .isBiometricAvailable();
   return UnlockGate(
     biometricAvailable: available,
     keepAliveExpired: settings.masterPasswordKeepAliveExpired,
@@ -244,8 +336,24 @@ class FilterController extends Notifier<EntryFilter> {
   void clear() => state = const EntryFilter();
 }
 
-final entryFilterProvider =
-    NotifierProvider<FilterController, EntryFilter>(FilterController.new);
+final entryFilterProvider = NotifierProvider<FilterController, EntryFilter>(
+  FilterController.new,
+);
+
+/// 桌面主界面当前选中条目（features/0009）：侧栏 / 列表 / 详情面板 /
+/// 编辑对话框跨组件共享；null 表示详情面板回落空态。条目被删除 /
+/// 恢复后由详情面板与桌面壳负责置回 null。
+class SelectedEntryController extends Notifier<String?> {
+  @override
+  String? build() => null;
+
+  void select(String? id) => state = id;
+}
+
+final selectedEntryIdProvider =
+    NotifierProvider<SelectedEntryController, String?>(
+      SelectedEntryController.new,
+    );
 
 /// 自动锁定分钟数（从设置读取；0 表示切后台立即锁定）。
 final autoLockMinutesProvider = FutureProvider<int>((ref) async {
@@ -260,8 +368,9 @@ final clipboardSecondsProvider = FutureProvider<int>((ref) async {
 });
 
 /// 弱密码检测器（无状态；页面经此引用，pages 不直接 import services）。
-final weakPasswordDetectorProvider =
-    Provider<WeakPasswordDetector>((ref) => const WeakPasswordDetector());
+final weakPasswordDetectorProvider = Provider<WeakPasswordDetector>(
+  (ref) => const WeakPasswordDetector(),
+);
 
 /// 主题模式控制器：设置加载后映射生效，应用内切换即时持久化。
 class ThemeModeController extends Notifier<ThemeMode> {
@@ -286,24 +395,28 @@ class ThemeModeController extends Notifier<ThemeMode> {
   }
 
   static ThemeMode _fromCode(int code) => switch (code) {
-        1 => ThemeMode.light,
-        2 => ThemeMode.dark,
-        _ => ThemeMode.system,
-      };
+    1 => ThemeMode.light,
+    2 => ThemeMode.dark,
+    _ => ThemeMode.system,
+  };
 
   static int _codeOf(ThemeMode mode) => switch (mode) {
-        ThemeMode.light => 1,
-        ThemeMode.dark => 2,
-        ThemeMode.system => 0,
-      };
+    ThemeMode.light => 1,
+    ThemeMode.dark => 2,
+    ThemeMode.system => 0,
+  };
 }
 
-final themeModeProvider =
-    NotifierProvider<ThemeModeController, ThemeMode>(ThemeModeController.new);
+final themeModeProvider = NotifierProvider<ThemeModeController, ThemeMode>(
+  ThemeModeController.new,
+);
 
 /// 局域网同步服务实例（features/0007；应用级单例）。
-final lanSyncServiceProvider =
-    Provider<LanSyncService>((ref) => LanSyncService());
+final lanSyncServiceProvider = Provider<LanSyncService>((ref) {
+  final service = LanSyncService();
+  ref.onDispose(() => unawaited(service.dispose()));
+  return service;
+});
 
 /// 局域网同步运行状态（features/0007）。
 class LanSyncState {
@@ -315,6 +428,9 @@ class LanSyncState {
     this.setupUrl,
     this.error,
     this.busy = false,
+    this.progress = const LanSyncProgress(),
+    this.addresses = const [],
+    this.pendingUploadIds = const [],
   });
 
   /// 服务运行中。
@@ -338,6 +454,9 @@ class LanSyncState {
 
   /// 开启 / 关闭过渡中。
   final bool busy;
+  final LanSyncProgress progress;
+  final List<String> addresses;
+  final List<String> pendingUploadIds;
 
   bool get hasCredentials => running && username != null && token != null;
 
@@ -359,26 +478,69 @@ class LanSyncState {
       setupUrl: setupUrl ?? this.setupUrl,
       error: clearError ? null : (error ?? this.error),
       busy: busy ?? this.busy,
+      progress: progress,
+      addresses: addresses,
+      pendingUploadIds: pendingUploadIds,
     );
   }
 }
 
 /// 局域网同步控制器：opt-in 开关、凭据生成与生命周期。锁库保持运行
 /// （changes/0026）；开启即持久化库密码凭据、会话令牌与启用标记，解锁后
-/// 自动恢复（changes/0027，ADR 0012）；重启后复用同一端口与令牌，KeePass
-/// 客户端配置一次终身有效（changes/0028）。令牌仅在「修改库密码」时轮换
+/// 自动恢复（changes/0027，ADR 0012）；重启后复用同一端口与令牌，IP 和端口不变时
+/// 客户端原连接继续有效（changes/0028）。令牌仅在「修改库密码」时轮换
 /// （用户确认的产品语义）：手动关闭保留令牌，重新开启沿用。库密码与令牌
 /// 随加密库落盘（主密码门禁），设置文件只存非敏感启用标记与端口。
 class LanSyncController extends Notifier<LanSyncState> {
   @override
-  LanSyncState build() => const LanSyncState();
+  LanSyncState build() {
+    final service = ref.read(lanSyncServiceProvider);
+    final sub = service.events.listen((_) {
+      if (ref.mounted) _syncState();
+    });
+    ref.onDispose(() => unawaited(sub.cancel()));
+    return const LanSyncState();
+  }
+
+  void _syncState({bool? busy}) {
+    final service = ref.read(lanSyncServiceProvider);
+    state = LanSyncState(
+      running: service.isRunning,
+      address: service.serviceAddress,
+      username: service.isRunning ? service.username : null,
+      token: service.isRunning ? service.token : null,
+      setupUrl: service.setupUrl,
+      progress: service.progress,
+      addresses: service.addresses,
+      pendingUploadIds: service.pendingUploads.map((p) => p.id).toList(),
+      busy: busy ?? state.busy,
+    );
+  }
+
+  Future<void> refreshNetwork() async {
+    final service = ref.read(lanSyncServiceProvider);
+    if (service.isRunning) await service.refreshAddresses();
+  }
+
+  void selectAddress(String address) =>
+      ref.read(lanSyncServiceProvider).selectAddress(address);
+
+  Future<void> retryExport() => ref.read(lanSyncServiceProvider).retryExport();
+
+  Future<LanSyncConflictPreview> previewConflict(String id) =>
+      ref.read(lanSyncServiceProvider).previewConflict(id);
+
+  Future<String?> resolveConflict(
+    LanSyncConflictPreview preview,
+    Map<String, bool> choices,
+  ) => ref.read(lanSyncServiceProvider).resolveConflict(preview, choices);
 
   /// 开启服务。失败返回错误消息（供 UI 展示），成功返回 null。
   /// 错误消息为固定文案，不透出内部异常细节。
   ///
   /// 成功即持久化（changes/0027 / 0028）：库密码凭据与 WebDAV 会话令牌
   /// 写入加密库（主密码门禁），启用标记与实际绑定端口写入设置文件——
-  /// 重启后复用同一端口与令牌，KeePass 客户端配置一次终身有效。
+  /// 重启后复用同一端口与令牌，IP 和端口不变时客户端原连接继续有效。
   Future<String?> start(String libraryPassword) async {
     final session = ref.read(vaultSessionProvider).value;
     final repo = session?.repository;
@@ -417,13 +579,7 @@ class LanSyncController extends Notifier<LanSyncState> {
         await settings.save();
       } on Object catch (_) {}
     }
-    state = LanSyncState(
-      running: true,
-      address: service.serviceAddress,
-      username: service.username,
-      token: service.token,
-      setupUrl: service.setupUrl,
-    );
+    _syncState(busy: false);
     return null;
   }
 
@@ -472,6 +628,7 @@ class LanSyncController extends Notifier<LanSyncState> {
         await repo.setLanSyncPassword(null);
         if (rotateTokens) {
           await repo.setLanSyncTokens(token: null, downloadToken: null);
+          await repo.mutateState((s) => s.pendingLanSyncUploads.clear());
         }
       } on Object catch (_) {}
     }

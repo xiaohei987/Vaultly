@@ -12,8 +12,13 @@ import 'qr/qr_export_page.dart';
 import 'trash_page.dart';
 
 /// 条目列表：搜索、分类/标签/收藏筛选、收藏置顶、回收站入口。
+///
+/// [onOpenEntry] 非空时（桌面宽屏双栏布局）条目点击回调替代整页导航，
+/// 由宿主决定详情的呈现方式（features/0008）。
 class EntriesPage extends ConsumerStatefulWidget {
-  const EntriesPage({super.key});
+  const EntriesPage({super.key, this.onOpenEntry});
+
+  final ValueChanged<String>? onOpenEntry;
 
   @override
   ConsumerState<EntriesPage> createState() => _EntriesPageState();
@@ -135,6 +140,10 @@ class _EntriesPageState extends ConsumerState<EntriesPage> {
                             isWeak: weak.isWeak,
                             isReused: reused,
                             onTap: () async {
+                              if (widget.onOpenEntry != null) {
+                                widget.onOpenEntry!(entry.id);
+                                return;
+                              }
                               await Navigator.of(context).push(
                                 MaterialPageRoute<void>(
                                   builder: (_) =>

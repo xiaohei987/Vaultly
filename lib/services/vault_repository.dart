@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import '../core/ids.dart';
 import '../models/entry_filter.dart';
 import '../models/vault_models.dart';
+import '../models/lan_sync_models.dart';
 import 'vault_store.dart';
 
 /// VaultRepository（契约：docs/spec/interfaces/0001-账号条目数据模型.md）。
@@ -40,7 +41,9 @@ class VaultRepository {
   VaultSnapshot get snapshot => _filtered(const EntryFilter());
 
   /// 响应式列表：按 [filter] 过滤（分类 / 标签 / 收藏 / 回收站 / 关键字）。
-  Stream<List<AccountEntry>> watchEntries({EntryFilter filter = const EntryFilter()}) {
+  Stream<List<AccountEntry>> watchEntries({
+    EntryFilter filter = const EntryFilter(),
+  }) {
     return stream.map((_) => filteredEntries(filter));
   }
 
@@ -71,7 +74,8 @@ class VaultRepository {
       final kw = filter.keyword.trim().toLowerCase();
       if (kw.isNotEmpty) {
         final category = s.categoryById(e.categoryId);
-        final hit = e.name.toLowerCase().contains(kw) ||
+        final hit =
+            e.name.toLowerCase().contains(kw) ||
             e.account.toLowerCase().contains(kw) ||
             (category?.name.toLowerCase().contains(kw) ?? false) ||
             e.note.toLowerCase().contains(kw);
@@ -90,7 +94,8 @@ class VaultRepository {
     });
     return VaultSnapshot(
       entries: entries,
-      categories: [...s.categories]..sort((a, b) => a.sortOrder.compareTo(b.sortOrder)),
+      categories: [...s.categories]
+        ..sort((a, b) => a.sortOrder.compareTo(b.sortOrder)),
       tags: [...s.tags]..sort((a, b) => a.name.compareTo(b.name)),
     );
   }
@@ -135,22 +140,23 @@ class VaultRepository {
   }
 
   void _trimHistory(VaultState s, String entryId) {
-    final forEntry = s.passwordHistory
-        .where((h) => h.entryId == entryId)
-        .toList()
-      ..sort((a, b) => b.changedAt.compareTo(a.changedAt));
+    final forEntry =
+        s.passwordHistory.where((h) => h.entryId == entryId).toList()
+          ..sort((a, b) => b.changedAt.compareTo(a.changedAt));
     if (forEntry.length > passwordHistoryLimit) {
-      final removeIds = forEntry.skip(passwordHistoryLimit).map((h) => h.id).toSet();
+      final removeIds = forEntry
+          .skip(passwordHistoryLimit)
+          .map((h) => h.id)
+          .toSet();
       s.passwordHistory.removeWhere((h) => removeIds.contains(h.id));
     }
   }
 
   /// 指定条目的密码历史（新→旧）。
   List<PasswordHistoryItem> historyFor(String entryId) {
-    final list = store.state.passwordHistory
-        .where((h) => h.entryId == entryId)
-        .toList()
-      ..sort((a, b) => b.changedAt.compareTo(a.changedAt));
+    final list =
+        store.state.passwordHistory.where((h) => h.entryId == entryId).toList()
+          ..sort((a, b) => b.changedAt.compareTo(a.changedAt));
     return list;
   }
 
@@ -246,7 +252,10 @@ class VaultRepository {
     if (hasEntries) {
       throw StateError('分类下仍有条目，无法删除');
     }
-    await store.mutate(dek, (s2) => s2.categories.removeWhere((c) => c.id == id));
+    await store.mutate(
+      dek,
+      (s2) => s2.categories.removeWhere((c) => c.id == id),
+    );
     await _broadcast();
   }
 
@@ -284,8 +293,9 @@ class VaultRepository {
       s.tags.removeWhere((t) => t.id == id);
       for (var i = 0; i < s.entries.length; i++) {
         if (s.entries[i].tagIds.contains(id)) {
-          s.entries[i] = s.entries[i]
-              .copyWith(tagIds: s.entries[i].tagIds.where((t) => t != id).toList());
+          s.entries[i] = s.entries[i].copyWith(
+            tagIds: s.entries[i].tagIds.where((t) => t != id).toList(),
+          );
         }
       }
     });
@@ -293,7 +303,10 @@ class VaultRepository {
   }
 
   /// 重复检测：按「账号 + 名称」识别疑似重复（features/0003）。
-  List<AccountEntry> findDuplicates({required String name, required String account}) {
+  List<AccountEntry> findDuplicates({
+    required String name,
+    required String account,
+  }) {
     final n = name.trim().toLowerCase();
     final a = account.trim().toLowerCase();
     if (n.isEmpty && a.isEmpty) {
@@ -316,8 +329,10 @@ class VaultRepository {
   }
 
   /// 批量导入条目（CSV 导入 / 备份恢复共用）。返回实际导入条数。
-  Future<int> addEntries(List<AccountEntry> entries,
-      {List<PasswordHistoryItem> history = const []}) async {
+  Future<int> addEntries(
+    List<AccountEntry> entries, {
+    List<PasswordHistoryItem> history = const [],
+  }) async {
     if (entries.isEmpty) {
       return 0;
     }
@@ -346,6 +361,7 @@ class VaultRepository {
       s.passwordHistory
         ..clear()
         ..addAll(replacement.passwordHistory);
+      s.pendingLanSyncUploads.clear();
     });
     await _broadcast();
   }
@@ -353,11 +369,31 @@ class VaultRepository {
   /// 事务性状态修改（KDBX 合并导入等批量操作共用）：在单个 mutate 事务内
   /// 执行 [update]，完成后广播新快照。「解析校验先于任何写入」由调用方
   /// 保证——校验失败的导入不得进入本方法（features/0007）。
-  Future<void> mutateState(void Function(VaultState state) update) async {
+  Future<void> mutateState(
+    void Function(VaultState state) update, {
+    bool Function()? canCommit,
+  }) async {
     final dek = _key;
-    await store.mutate(dek, update);
+    await store.mutate(dek, update, canCommit: canCommit);
+    if (!isUnlocked) return;
     await _broadcast();
   }
+
+  List<PendingLanSyncUpload> get pendingLanSyncUploads => isUnlocked
+      ? List.unmodifiable(store.state.pendingLanSyncUploads)
+      : const [];
+
+  /// 相同上传去重；限制未决数量，满额时拒绝新上传而不丢弃旧版本。
+  Future<void> savePendingLanSyncUpload(
+    PendingLanSyncUpload upload, {
+    bool Function()? canCommit,
+  }) => store.mutate(_key, (s) {
+    if (s.pendingLanSyncUploads.any((p) => p.id == upload.id)) return;
+    if (s.pendingLanSyncUploads.length >= 20) {
+      throw StateError('待处理同步冲突已满');
+    }
+    s.pendingLanSyncUploads.add(upload);
+  }, canCommit: canCommit);
 
   /// 局域网同步库密码凭据（changes/0027 / ADR 0012）：随库加密落盘，
   /// 仅解锁后可读；供同步服务自动恢复与 UI 读写。库未加载时返回 null。
@@ -380,10 +416,7 @@ class VaultRepository {
 
   /// 写入 WebDAV 会话凭据（两把令牌同事务一次落盘）；值为 null 即清除
   /// （手动关闭 / 修改库密码重置）。不广播快照，理由同 [setLanSyncPassword]。
-  Future<void> setLanSyncTokens({
-    String? token,
-    String? downloadToken,
-  }) async {
+  Future<void> setLanSyncTokens({String? token, String? downloadToken}) async {
     final dek = _key;
     await store.mutate(dek, (s) {
       s.lanSyncToken = token;
@@ -403,12 +436,11 @@ class VaultRepository {
     }
     return FullVaultData(
       entries: allEntries,
-      categories: store.state.categories,
-      tags: store.state.tags,
+      categories: List.of(store.state.categories),
+      tags: List.of(store.state.tags),
       history: history,
     );
   }
-
 
   /// 锁定：丢弃 DEK 引用与内存明文状态。
   void lock() {

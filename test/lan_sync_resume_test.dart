@@ -158,7 +158,10 @@ void main() {
     final tokenBefore = session.repository!.lanSyncToken;
     expect(tokenBefore, isNotNull);
 
+    await session.repository!.savePendingLanSyncUpload(const PendingLanSyncUpload(
+        id: 'pending', content: 'ciphertext', createdAt: 1));
     await controller().stop(rotateTokens: true);
+    expect(session.repository!.pendingLanSyncUploads, isEmpty);
 
     expect(session.repository!.lanSyncPassword, isNull);
     expect(session.repository!.lanSyncToken, isNull);

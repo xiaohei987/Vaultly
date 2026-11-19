@@ -10,23 +10,29 @@ import 'package:shelf/shelf_io.dart' as shelf_io;
 
 /// 托管文件更新回调结果。
 ///
-/// [accepted] 为 false 时（合并失败等）以 412 拒绝本次写，
-/// 客户端应重新 GET 获取服务端当前版本。
+/// 拒绝时区分锁定、版本冲突、文件无效和内部错误，供客户端与状态页恢复。
 class WebDavPutOutcome {
   /// 接受并以 [newContent] 替换托管内容（合并 + 重导出结果）。
-  const WebDavPutOutcome.accepted(this.newContent) : accepted = true;
+  const WebDavPutOutcome.accepted(this.newContent)
+    : accepted = true,
+      statusCode = 204,
+      reason = null;
 
   /// 接受但保留 PUT 的内容原样托管。
   const WebDavPutOutcome.acceptAsIs()
-      : accepted = true,
-        newContent = null;
+    : accepted = true,
+      statusCode = 204,
+      reason = null,
+      newContent = null;
 
-  /// 拒绝本次写（以 412 响应）。
-  const WebDavPutOutcome.rejected()
-      : accepted = false,
-        newContent = null;
+  /// 拒绝本次写；兼容旧调用默认 412，编排层传入具体原因类别。
+  const WebDavPutOutcome.rejected({this.statusCode = 412, this.reason})
+    : accepted = false,
+      newContent = null;
 
   final bool accepted;
+  final int statusCode;
+  final String? reason;
 
   /// 接受时的替换内容；null 表示保留 PUT 的内容原样。
   final Uint8List? newContent;
@@ -52,7 +58,7 @@ class WebDavPutOutcome {
 /// - 日志只记方法 / 路径 / 状态码，绝不记录令牌、凭据或文件内容。
 class WebDavServer {
   WebDavServer({this.fileName = 'vaultly.kdbx', Random? random})
-      : _random = random ?? Random.secure();
+    : _random = random ?? Random.secure();
 
   /// 对外呈现的文件名（客户端按该路径 GET / PUT）。
   final String fileName;
@@ -94,6 +100,12 @@ class WebDavServer {
   /// 近期请求日志（方法 + 路径 + 状态码；测试与诊断用，无敏感内容）。
   final List<String> logLines = [];
 
+  /// 诊断只传状态类别；不传凭据、查询参数或请求正文。
+  void Function(String method, int status, String? reason)? onActivity;
+  DateTime _modifiedAt = DateTime.now().toUtc();
+  Future<void> _putQueue = Future<void>.value();
+  int _generation = 0;
+
   /// PUT 更新回调：返回 [WebDavPutOutcome] 决定接受或拒绝。
   Future<WebDavPutOutcome> Function(Uint8List newContent)? onPut;
 
@@ -114,22 +126,31 @@ class WebDavServer {
       throw StateError('WebDAV 服务已在运行');
     }
     _username = username;
+    _generation++;
     _token = token;
     _downloadToken = downloadToken ?? _generateToken();
     _hasContent = initialContent != null;
     if (initialContent != null) {
       _content = initialContent;
     }
-    _server = await shelf_io.serve(
+    _modifiedAt = DateTime.now().toUtc();
+    final generation = _generation;
+    final server = await shelf_io.serve(
       _handler,
       InternetAddress.anyIPv4,
       port,
       shared: false,
     );
+    if (generation != _generation) {
+      await server.close(force: true);
+      throw StateError('服务启动已取消');
+    }
+    _server = server;
   }
 
   /// 停止服务并清空会话凭据（含下载令牌）与托管内容。
   Future<void> stop() async {
+    _generation++;
     final server = _server;
     _server = null;
     _username = '';
@@ -137,6 +158,7 @@ class WebDavServer {
     _downloadToken = '';
     _hasContent = false;
     _content = const [];
+    _putQueue = Future<void>.value();
     if (server != null) {
       await server.close(force: true);
     }
@@ -149,19 +171,29 @@ class WebDavServer {
     if (_server == null) {
       return;
     }
+    if (_hasContent && etagOf(content) == etag) return;
     _content = content;
+    _modifiedAt = DateTime.now().toUtc();
     _hasContent = true;
   }
 
   Future<shelf.Response> _handler(shelf.Request request) async {
-    final status = await _dispatch(request);
+    final generation = _generation;
+    _DavStatus status;
+    try {
+      status = await _dispatch(request);
+    } on Object catch (_) {
+      status = const _DavStatus(500, reason: '同步处理失败，请重试');
+    }
+    if (generation != _generation) return shelf.Response(503);
     logLines.add('${request.method} ${request.url.path} -> ${status.code}');
     if (logLines.length > 200) {
       logLines.removeRange(0, logLines.length - 200);
     }
+    onActivity?.call(request.method, status.code, status.reason);
     return shelf.Response(
       status.code,
-      body: status.body ?? '',
+      body: status.body ?? status.reason ?? '',
       headers: status.headers,
     );
   }
@@ -185,14 +217,15 @@ class WebDavServer {
       );
     }
 
+    if (request.url.path.isNotEmpty && request.url.path != fileName) {
+      return const _DavStatus(404);
+    }
+
     switch (request.method) {
       case 'OPTIONS':
         return _DavStatus(
           200,
-          headers: {
-            'Allow': 'OPTIONS, GET, HEAD, PUT, PROPFIND',
-            'DAV': '1, 2',
-          },
+          headers: {'Allow': 'OPTIONS, GET, HEAD, PUT, PROPFIND', 'DAV': '1'},
         );
       case 'PROPFIND':
         return _propfind(request);
@@ -201,7 +234,11 @@ class WebDavServer {
       case 'HEAD':
         return _get(withBody: false);
       case 'PUT':
-        return _put(request);
+        if (request.url.path != fileName) return const _DavStatus(405);
+        final generation = _generation;
+        final task = _putQueue.then((_) => _put(request, generation));
+        _putQueue = task.then((_) {}, onError: (Object _) {});
+        return task;
       default:
         return _DavStatus(
           405,
@@ -341,6 +378,7 @@ class WebDavServer {
     <h2>方式一 · 一次性导入</h2>
     <p>点击按钮直接下载托管库文件（$fileName），在「文件」App 中用
        KeePassium「打开数据库」选取导入，打开时输入库密码。</p>
+    <p class="warn">这是独立副本，不会回传新增、修改或删除。持续同步请使用下方 WebDAV 远程位置。</p>
     <a class="btn" href="$downloadHref">下载库文件</a>
   </section>
 
@@ -364,6 +402,17 @@ class WebDavServer {
     <p class="warn">⚠️ 本页包含库的写入凭据，请勿截图、转发或投屏；离开时请关闭本页。</p>
   </section>
 
+  <section>
+    <h2>连接与保存排查</h2>
+    <p>Shadowrocket 全局代理下，请在当前配置的「通用 → TUN 旁路路由」中
+       为本页地址栏中的服务器 IP 添加单地址旁路（IP/32），保存并重新连接代理。
+       各版本入口可能不同；只添加 DIRECT 规则在全局代理下可能不生效。</p>
+    <p>若仍无法连接，临时断开代理作对照，并检查 iPhone 的局域网访问权限。
+       Vaultly 地址改变后，请更新 KeePassium 的 WebDAV 远程地址。</p>
+    <p>Vaultly 锁定时拒绝保存，请先解锁再在 KeePassium 重试。
+       保存冲突时先保留本地改动，查看 Vaultly「数据同步状态」。
+       服务器发生真实变更时，KeePassium 仍可能要求重新加载或处理冲突。</p>
+  </section>
   <footer>Vaultly · 局域网同步配置引导页</footer>
 </main>
 <script>
@@ -397,7 +446,7 @@ class WebDavServer {
 </script>
 </body>
 </html>''';
-}
+  }
 
   /// HTML 转义（凭据 / 链接嵌入属性时防注入；凭据为服务自生成随机值，
   /// 此为纵深防御）。
@@ -407,7 +456,6 @@ class WebDavServer {
       .replaceAll('>', '&gt;')
       .replaceAll('"', '&quot;')
       .replaceAll("'", '&#39;');
-
 
   String _generateToken() {
     final values = List<int>.generate(16, (_) => _random.nextInt(256));
@@ -429,24 +477,32 @@ class WebDavServer {
       return const _DavStatus(404);
     }
     final etag = etagOf(_content);
-    final lastModified = HttpDate.format(DateTime.now().toUtc());
+    final lastModified = HttpDate.format(_modifiedAt);
     String escape(String s) => s
         .replaceAll('&', '&amp;')
         .replaceAll('<', '&lt;')
         .replaceAll('>', '&gt;');
-    final fileProps = _filePropsXml(fileName, _content.length, etag,
-        lastModified, escape);
+    final fileProps = _filePropsXml(
+      fileName,
+      _content.length,
+      etag,
+      lastModified,
+      escape,
+    );
 
-    // Depth 0 只报文件本身；Depth 1 额外报根集合。
-    final body = depth == '0'
-        ? '<?xml version="1.0" encoding="utf-8"?>'
-            '<D:multistatus xmlns:D="DAV:">$fileProps</D:multistatus>'
-        : '<?xml version="1.0" encoding="utf-8"?>'
-            '<D:multistatus xmlns:D="DAV:">'
-            '<D:response><D:href>/</D:href><D:propstat><D:prop>'
-            '<D:resourcetype><D:collection/></D:resourcetype>'
-            '</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>'
-            '</D:response>$fileProps</D:multistatus>';
+    const rootProps =
+        '<D:response><D:href>/</D:href><D:propstat><D:prop>'
+        '<D:resourcetype><D:collection/></D:resourcetype>'
+        '</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>';
+    // 文件只返回文件属性；集合 Depth 0 不包含子文件。
+    final props = request.url.path == fileName
+        ? fileProps
+        : depth == '0'
+        ? rootProps
+        : '$rootProps$fileProps';
+    final body =
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<D:multistatus xmlns:D="DAV:">$props</D:multistatus>';
     return _DavStatus(
       207,
       body: body,
@@ -465,35 +521,57 @@ class WebDavServer {
       headers: {
         'Content-Type': 'application/octet-stream',
         'ETag': etagOf(_content),
-        'Last-Modified': HttpDate.format(DateTime.now().toUtc()),
+        'Last-Modified': HttpDate.format(_modifiedAt),
+        'Content-Length': '${_content.length}',
+        'Cache-Control': 'no-cache',
         'Accept-Ranges': 'none',
       },
     );
   }
 
-  Future<_DavStatus> _put(shelf.Request request) async {
-    final body = await request.read().fold<BytesBuilder>(
-      BytesBuilder(),
-      (b, chunk) => b..add(chunk),
-    );
+  Future<_DavStatus> _put(shelf.Request request, int generation) async {
+    if (generation != _generation || !isRunning) return const _DavStatus(503);
+    const maxBytes = 64 * 1024 * 1024;
+    var size = 0;
+    final BytesBuilder body;
+    try {
+      body = await request
+          .read()
+          .fold<BytesBuilder>(BytesBuilder(), (b, chunk) {
+            size += chunk.length;
+            if (size > maxBytes) throw const FormatException('上传超出限制');
+            return b..add(chunk);
+          })
+          .timeout(const Duration(seconds: 30));
+    } on FormatException catch (_) {
+      return const _DavStatus(413, reason: '上传文件超过 64 MiB 限制');
+    } on TimeoutException catch (_) {
+      return const _DavStatus(408, reason: '接收上传超时，请重试');
+    }
+    final previousEtag = etag;
     final newContent = body.takeBytes();
+    if (generation != _generation || !isRunning) return const _DavStatus(503);
 
     // If-Match 乐观并发：携带的 ETag 与当前不符 → 412 拒绝过期写。
     final ifMatch = request.headers['if-match'];
     if (_hasContent && ifMatch != null && ifMatch != etagOf(_content)) {
       return _DavStatus(
         412,
+        reason: '远端版本已变化，请重新加载后重试',
         headers: {'ETag': etagOf(_content)},
       );
     }
 
-    // 回调（合并 → 重导出）；拒绝时同样以 412 告知客户端重取。
+    // 回调负责安全合并，返回具体失败类别或应托管的内容。
     final callback = onPut;
     if (callback != null) {
       final outcome = await callback(newContent);
+      if (generation != _generation || !isRunning) return const _DavStatus(503);
       if (!outcome.accepted) {
         return _DavStatus(
-          412,
+          outcome.statusCode,
+          reason: outcome.reason,
+          body: outcome.reason,
           headers: _hasContent ? {'ETag': etagOf(_content)} : const {},
         );
       }
@@ -507,10 +585,8 @@ class WebDavServer {
       _content = newContent;
     }
     _hasContent = true;
-    return _DavStatus(
-      204,
-      headers: {'ETag': etagOf(_content)},
-    );
+    if (etag != previousEtag) _modifiedAt = DateTime.now().toUtc();
+    return _DavStatus(204, headers: {'ETag': etagOf(_content)});
   }
 
   static String etagOf(List<int> content) => '"${sha256.convert(content)}"';
@@ -537,8 +613,14 @@ class WebDavServer {
 
 /// 内部响应载体（状态码 + 可选体 + 头）。body 可为 `String` 或 `List<int>`。
 class _DavStatus {
-  const _DavStatus(this.code, {this.body, this.headers = const {}});
+  const _DavStatus(
+    this.code, {
+    this.body,
+    this.headers = const {},
+    this.reason,
+  });
   final int code;
   final Object? body;
   final Map<String, String> headers;
+  final String? reason;
 }

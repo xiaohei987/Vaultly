@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/desktop_env.dart';
+import 'desktop_home_shell.dart';
 import 'entries_page.dart';
 import 'entry/entry_edit_page.dart';
 import 'settings/settings_page.dart';
@@ -8,6 +10,7 @@ import '../widgets/totp_scan.dart';
 
 /// 主界面：条目列表 + 设置，底部导航；中间「扫码」为动作入口
 /// （features/0004）：唤起扫描页，识别成功进入预填密钥的新增条目页。
+/// 桌面端无相机（features/0008）：扫码入口隐藏，TOTP 走手动录入路径。
 class HomeShell extends ConsumerStatefulWidget {
   const HomeShell({super.key});
 
@@ -44,29 +47,35 @@ class _HomeShellState extends ConsumerState<HomeShell> {
 
   @override
   Widget build(BuildContext context) {
+    // 桌面走宽屏双栏壳（features/0008）；移动端保持竖屏页栈。
+    if (DesktopEnv.isDesktop) {
+      return const DesktopHomeShell();
+    }
+    final showScan = !DesktopEnv.isDesktop;
     return Scaffold(
       body: _index == 0 ? const EntriesPage() : const SettingsPage(),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _index,
         onDestinationSelected: (i) {
-          if (i == 1) {
+          if (showScan && i == 1) {
             // 中间「扫码」是动作入口，不切换页签
             _scanToNewEntry();
             return;
           }
           setState(() => _index = i);
         },
-        destinations: const [
-          NavigationDestination(
+        destinations: [
+          const NavigationDestination(
             icon: Icon(Icons.key_outlined),
             selectedIcon: Icon(Icons.key),
             label: '账号',
           ),
-          NavigationDestination(
-            icon: Icon(Icons.qr_code_scanner),
-            label: '扫码',
-          ),
-          NavigationDestination(
+          if (showScan)
+            const NavigationDestination(
+              icon: Icon(Icons.qr_code_scanner),
+              label: '扫码',
+            ),
+          const NavigationDestination(
             icon: Icon(Icons.settings_outlined),
             selectedIcon: Icon(Icons.settings),
             label: '设置',

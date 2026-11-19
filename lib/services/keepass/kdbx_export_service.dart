@@ -13,7 +13,7 @@ import 'kdbx_field_map.dart';
 ///
 /// - 回收站条目不导出；密码历史写入 Entry History；
 /// - 品牌图标按需嵌入 Meta.CustomIcons（确定性 UUID 按品牌去重）；
-/// - 库密码为用户独立设定的 KeePass 库密码，Vaultly 侧不存储；
+/// - 库密码由用户独立设定；本导出服务不保存，自动恢复凭据见 ADR 0012；
 /// - 本服务不打印任何条目明文、密码或派生密钥（规范 4.4 红线）。
 class KdbxExportService {
   KdbxExportService({BrandIconCodec? brandCodec})
@@ -43,6 +43,18 @@ class KdbxExportService {
     db.header.kdf = KdfId.argon2id;
 
     final active = data.entries.where((e) => e.deletedAt == null).toList();
+
+    // ---- 软删条目 → KDBX 墓碑（DeletedObjects，验收修正）----
+    // 让支持合并的客户端（KeePass 2.x / KeePassXC / Strongbox）在双向
+    // 同步时尊重 Vaultly 侧删除，不把已删条目复活回托管文件。
+    for (final deleted in data.entries) {
+      if (deleted.deletedAt == null) {
+        continue;
+      }
+      db.deletedObjects[entryUuidFromVaultlyId(deleted.id)] = KdbxTime(
+        DateTime.fromMillisecondsSinceEpoch(deleted.deletedAt!, isUtc: true),
+      );
+    }
 
     // ---- 品牌图标：仅嵌入实际引用的品牌，按 slug 天然去重 ----
     final iconUuids = <String, KdbxUuid>{};

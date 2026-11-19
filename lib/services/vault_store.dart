@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import '../core/ids.dart';
 import 'crypto/cipher.dart';
 import '../models/vault_models.dart';
+import '../models/lan_sync_models.dart';
 
 /// 加密库存储引擎。
 ///
@@ -16,7 +17,7 @@ import '../models/vault_models.dart';
 /// 文件布局：magic(4) "VLY1" + formatVersion(1) + nonce(12) + ciphertext+tag。
 class VaultStore {
   VaultStore({required this.file, CipherService? cipher})
-      : _cipher = cipher ?? CipherService();
+    : _cipher = cipher ?? CipherService();
 
   static const List<int> _magic = [0x56, 0x4C, 0x59, 0x31]; // "VLY1"
   static const int _formatVersion = 1;
@@ -28,6 +29,8 @@ class VaultStore {
 
   /// 内存中的库状态；未加载时为 null。
   VaultState? _state;
+  Future<void> _writes = Future<void>.value();
+  int _epoch = 0;
 
   VaultState get state {
     final s = _state;
@@ -77,13 +80,33 @@ class VaultStore {
   }
 
   /// 将当前状态加密写盘（原子替换）。
-  Future<void> flush(List<int> dek) async {
-    final s = _state;
-    if (s == null) {
-      throw StateError('Vault 尚未解锁加载');
+  Future<void> flush(List<int> dek) {
+    final epoch = _epoch;
+    return _enqueue(() async {
+      final s = _state;
+      if (s == null || epoch != _epoch) {
+        throw StateError('Vault 尚未解锁加载或会话已失效');
+      }
+      await _write(s, dek, epoch);
+    });
+  }
+
+  Future<void> _write(
+    VaultState s,
+    List<int> dek,
+    int epoch, {
+    bool Function()? canCommit,
+  }) async {
+    void check() {
+      if (epoch != _epoch || _state == null || canCommit?.call() == false) {
+        throw StateError('写入期间账号库或同步会话已失效');
+      }
     }
+
+    check();
     final jsonBytes = utf8.encode(jsonEncode(s.toJson()));
     final box = await _cipher.encrypt(jsonBytes, dek);
+    check();
     final out = BytesBuilder()
       ..add(_magic)
       ..addByte(_formatVersion)
@@ -92,18 +115,39 @@ class VaultStore {
       ..add(box.mac);
     final tmp = File('${file.path}.tmp');
     await tmp.writeAsBytes(out.toBytes(), flush: true);
+    check();
     await tmp.rename(file.path);
   }
 
-  /// 修改状态并写盘的统一入口。
-  Future<void> mutate(List<int> dek, void Function(VaultState) action) async {
-    final s = state;
-    action(s);
-    await flush(dek);
+  Future<void> _enqueue(Future<void> Function() action) {
+    final task = _writes.then((_) => action());
+    _writes = task.then((_) {}, onError: (Object _) {});
+    return task;
+  }
+
+  /// 串行事务：在副本上校验和修改，落盘成功才发布，异常不污染当前状态。
+  Future<void> mutate(
+    List<int> dek,
+    void Function(VaultState) action, {
+    bool Function()? canCommit,
+  }) {
+    final epoch = _epoch;
+    return _enqueue(() async {
+      if (epoch != _epoch || canCommit?.call() == false) {
+        throw StateError('账号库或同步会话已失效');
+      }
+      final next = VaultState.fromJson(state.toJson());
+      action(next);
+      await _write(next, dek, epoch, canCommit: canCommit);
+      if (epoch == _epoch && _state != null) {
+        _state = next;
+      }
+    });
   }
 
   /// 释放内存中的明文状态（锁定时调用）。
   void lock() {
+    _epoch++;
     _state = null;
   }
 
@@ -130,7 +174,8 @@ class VaultState {
     this.lanSyncPassword,
     this.lanSyncToken,
     this.lanSyncDownloadToken,
-  });
+    List<PendingLanSyncUpload>? pendingLanSyncUploads,
+  }) : pendingLanSyncUploads = pendingLanSyncUploads ?? [];
 
   final List<AccountEntry> entries;
   final List<Category> categories;
@@ -150,18 +195,16 @@ class VaultState {
   String? lanSyncToken;
   String? lanSyncDownloadToken;
 
+  /// 未决同步上传不随备份导出；恢复备份或轮换同步库密码时清除。
+  final List<PendingLanSyncUpload> pendingLanSyncUploads;
+
   factory VaultState.initial() {
     final categories = BuiltInCategories.names
         .asMap()
         .map(
           (i, name) => MapEntry(
             i,
-            Category(
-              id: uuidV4(),
-              name: name,
-              sortOrder: i,
-              builtIn: true,
-            ),
+            Category(id: uuidV4(), name: name, sortOrder: i, builtIn: true),
           ),
         )
         .values
@@ -231,14 +274,17 @@ class VaultState {
   }
 
   Map<String, Object?> toJson() => {
-        'entries': entries.map((e) => e.toJson()).toList(),
-        'categories': categories.map((c) => c.toJson()).toList(),
-        'tags': tags.map((t) => t.toJson()).toList(),
-        'passwordHistory': passwordHistory.map((h) => h.toJson()).toList(),
-        'lanSyncPassword': lanSyncPassword,
-        'lanSyncToken': lanSyncToken,
-        'lanSyncDownloadToken': lanSyncDownloadToken,
-      };
+    'entries': entries.map((e) => e.toJson()).toList(),
+    'categories': categories.map((c) => c.toJson()).toList(),
+    'tags': tags.map((t) => t.toJson()).toList(),
+    'passwordHistory': passwordHistory.map((h) => h.toJson()).toList(),
+    'lanSyncPassword': lanSyncPassword,
+    'lanSyncToken': lanSyncToken,
+    'lanSyncDownloadToken': lanSyncDownloadToken,
+    'pendingLanSyncUploads': pendingLanSyncUploads
+        .map((p) => p.toJson())
+        .toList(),
+  };
 
   static VaultState fromJson(Map<String, Object?> json) {
     return VaultState(
@@ -258,6 +304,12 @@ class VaultState {
       lanSyncPassword: json['lanSyncPassword'] as String?,
       lanSyncToken: json['lanSyncToken'] as String?,
       lanSyncDownloadToken: json['lanSyncDownloadToken'] as String?,
+      pendingLanSyncUploads:
+          ((json['pendingLanSyncUploads'] ?? const []) as List)
+              .map(
+                (p) => PendingLanSyncUpload.fromJson(p as Map<String, Object?>),
+              )
+              .toList(),
     );
   }
 }
